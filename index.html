@@ -374,7 +374,7 @@ input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
 <aside class="drawer" id="drawer"></aside>
 <div id="tour"></div>
 <script>
-var APP_VERSION='v33';
+var APP_VERSION='v35';
 // ===== 以下は v24 から引き継いだ計算・取込ロジック（画面は含まない） =====
 var FM=['5月','6月','7月','8月','9月','10月','11月','12月','1月','2月','3月','4月'];
 // ── 年度（5月始まり） ────────────────────────────────────────
@@ -469,11 +469,50 @@ var STAY=[{key:'perch',name:'The Perch',ja:'新民家・一棟貸し',rooms:1},{
 var PARKING_TOTAL_DEFAULT=26; // 平良下里・月極。貸せる台数（2026-11-27時点）。月ごとに上書きできる
 function num_(v){return(v==null||v===''||isNaN(v))?null:+v;}
 function daysIn(m){var mo=parseInt(m,10);var y=mo>=5?S.fy:S.fy+1;return new Date(y,mo,0).getDate();}
+// ── 宿泊管理システム（Perch & Pillar 宿泊管理）との連動（v35・2026-12-04）────────────
+// GAS が予約の台帳を読んで S.stayLive に入れる。受け取るのは 客室・日付・状態・金額 だけ（お客様の名前・連絡先は受け取らない）。
+// 数え方は宿泊管理の monthlyMetrics と同じ：本予約・確定・滞在中・退室済 の「宿泊」だけ。泊数はその月にかかる夜の数。
+// 売上は1泊ごとの料金（宿泊税を除く）をその月の分だけ足す。料金の明細が無い予約は、宿泊料金合計を泊数で均等に割る。
+// ダッシュボードでは消費税を抜いて出す（マネーフォワードの売上高と同じ数え方。駐車場と同じ決め）。向こうの式を変えたらここも変える。
+function stayFacKey(room){var t=String(room.property||'')+' '+String(room.name||'');return /新民家|perch/i.test(t)?'perch':/大三俵|pillar/i.test(t)?'pillar':null;}
+function dayDiff_(a,b){return Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/86400000);}
+function stayAuto(m){
+  var L=S.stayLive;if(!L||!L.bookings||!m)return null;
+  var mo=parseInt(m,10),y=mo>=5?S.fy:S.fy+1,ny=mo===12?y+1:y,nm=mo===12?1:mo+1;
+  var start=y+'-'+(mo<10?'0':'')+mo+'-01',end=ny+'-'+(nm<10?'0':'')+nm+'-01';
+  if(L.today&&start>L.today)return null;            // 先の月は出さない
+  var REAL=['本予約','確定','滞在中','退室済'],roomFac={},rooms={},fac={};
+  function F(k){return fac[k]||(fac[k]={nights:0,incl:0,net:0,bookings:0,rentalN:0,rentalIncl:0,rentalNet:0});}
+  (L.rooms||[]).forEach(function(r){var k=stayFacKey(r)||'other';roomFac[r.id]=k;if(r.active)rooms[k]=(rooms[k]||0)+1;});
+  var temp=0;
+  L.bookings.forEach(function(b){
+    if(b.status==='仮予約'&&b.useKind==='stay'&&b.checkIn<end&&b.checkOut>start)temp++;
+    if(REAL.indexOf(b.status)<0)return;
+    var f=F(roomFac[b.roomId]||'other'),vat=(b.vat===0)?0:10;
+    if(b.useKind==='rental'){if(b.checkIn>=start&&b.checkIn<end){f.rentalN++;f.rentalIncl+=(+b.total||0);f.rentalNet+=(+b.total||0)*100/(100+vat);}return;}
+    if(b.useKind!=='stay')return;
+    var from=b.checkIn>start?b.checkIn:start,to=b.checkOut<end?b.checkOut:end,n=Math.max(0,dayDiff_(from,to));
+    if(n<=0)return;
+    var incl=b.days?b.days.filter(function(d){return d[0]>=start&&d[0]<end;}).reduce(function(a,d){return a+(+d[1]||0)-(+d[2]||0);},0):(+b.lodging||0)*n/dayDiff_(b.checkIn,b.checkOut);
+    f.nights+=n;f.bookings++;f.incl+=incl;f.net+=incl*100/(100+vat);
+  });
+  var any=false;Object.keys(fac).forEach(function(k){var f=fac[k];f.incl=Math.round(f.incl);f.net=Math.round(f.net);f.rentalIncl=Math.round(f.rentalIncl);f.rentalNet=Math.round(f.rentalNet);if(f.nights>0||f.rentalN>0)any=true;});
+  if(!any&&!temp)return null;
+  return{fac:fac,rooms:rooms,temp:temp,start:start,end:end};
+}
+// 手で入れた項目は手入力を優先。無ければ宿泊管理システムの数字
 function stayOf(k,m){
-  k=k||{};var out={list:[],sales:0,nights:0,cap:0,bookings:0,any:false};
-  STAY.forEach(function(f){var p='stay_'+f.key+'_',sv=num_(k[p+'sales']),n=num_(k[p+'nights']),b=num_(k[p+'bookings']),cap=f.rooms*daysIn(m),has=(sv!=null||n!=null);
-    out.list.push({f:f,sales:sv,nights:n,bookings:b,cap:cap,occ:n!=null?n/cap*100:null,adr:(sv!=null&&n)?sv/n:null,has:has});
-    if(has){out.any=true;out.sales+=sv||0;out.nights+=n||0;out.cap+=cap;out.bookings+=b||0;}});
+  k=k||{};var a=stayAuto(m),out={list:[],sales:0,nights:0,cap:0,bookings:0,any:false,auto:a,rental:0,rentalN:0,incl:0,manual:false};
+  STAY.forEach(function(f){var p='stay_'+f.key+'_',ms=num_(k[p+'sales']),mn=num_(k[p+'nights']),mb=num_(k[p+'bookings']);
+    var af=a&&a.fac[f.key]&&a.fac[f.key].nights>0?a.fac[f.key]:null;
+    var sv=ms!=null?ms:(af?af.net:null),n=mn!=null?mn:(af?af.nights:null),b=mb!=null?mb:(af?af.bookings:null);
+    var rooms=(a&&a.rooms[f.key])||f.rooms,cap=rooms*daysIn(m),has=(sv!=null||n!=null);
+    if(ms!=null||mn!=null)out.manual=true;
+    out.list.push({f:f,rooms:rooms,sales:sv,nights:n,bookings:b,cap:cap,occ:n!=null?n/cap*100:null,adr:(sv!=null&&n)?sv/n:null,has:has,auto:af});
+    if(has){out.any=true;out.sales+=sv||0;out.nights+=n||0;out.cap+=cap;out.bookings+=b||0;}
+    if(af)out.incl+=af.incl;});
+  if(a)Object.keys(a.fac).forEach(function(key){out.rental+=a.fac[key].rentalNet;out.rentalN+=a.fac[key].rentalN;});
+  if(out.rentalN>0)out.any=true;
   out.occ=out.cap?out.nights/out.cap*100:null;out.adr=out.nights?out.sales/out.nights:null;
   return out;
 }
@@ -770,13 +809,19 @@ function lmonth(d){if(d instanceof Date&&!isNaN(d))return(d.getMonth()+1)+'月';
 // コインランドリー売上管理Excelを解析（月次サマリー＋損益サマリー）
 function parseLaundryXlsx(buf){
   var wb=XLSX.read(buf,{type:'array',cellDates:true});
-  function findSheet(kw){var n=null;wb.SheetNames.forEach(function(s){if(n==null&&s.indexOf(kw)>=0)n=s;});return n?wb.Sheets[n]:null;}
+  function findSheet(kw){var n=null;wb.SheetNames.forEach(function(s){if(n==null&&s.indexOf(kw)>=0)n=s;});return n?XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true}):null;}
+  return parseLaundryRows({summary:findSheet('月次サマリー'),pl:findSheet('損益サマリー'),util:findSheet('稼働率分析')});
+}
+// 売上管理の3つの表（月次サマリー・損益サマリー・稼働率分析）から月ごとの数字を取り出す。
+// Excelの取込と、Googleスプレッドシートからの自動読み込み（v34）の両方がここを通る。
+// 自動読み込みでは、日付のセルは 'yyyy-MM-dd' の文字で届く（GAS側でそう直している）
+function parseLaundryRows(T){
+  T=T||{};
   var months={},fy=null;
   function ensure(m){if(!months[m])months[m]={};return months[m];}
   // 月次サマリー：売上・機器別・両替機・稼働率
-  var ws=findSheet('月次サマリー');
-  if(ws){
-    var rows=XLSX.utils.sheet_to_json(ws,{header:1,raw:true});
+  var rows=T.summary;
+  if(rows&&rows.length){
     var hi=-1;for(var i=0;i<rows.length;i++){if((rows[i]||[]).some(function(c){return String(c).indexOf('月次売上合計')>=0;})){hi=i;break;}}
     if(hi>=0){
       var hdr=(rows[hi]||[]).map(function(c){return String(c==null?'':c);});
@@ -784,7 +829,7 @@ function parseLaundryXlsx(buf){
       var cDm=col('乾燥機(中)'),cDl=col('乾燥機(大)'),cW=col('洗濯乾燥機'),cWv=col('洗濯機'),cTot=col('月次売上合計'),cChg=col('両替機'),cUtil=col('稼働率');
       for(var i=hi+1;i<rows.length;i++){
         var r=rows[i]||[];var ml=lmonth(r[0]);if(!ml)continue;
-        if(fy==null&&r[0] instanceof Date){var y=r[0].getFullYear(),mo=r[0].getMonth()+1;fy=mo>=5?y:y-1;}
+        if(fy==null){var dq=(r[0] instanceof Date&&!isNaN(r[0]))?[0,r[0].getFullYear(),r[0].getMonth()+1]:/^(\d{4})\D(\d{1,2})\D\d{1,2}/.exec(String(r[0]));if(dq){var y=+dq[1],mo=+dq[2];fy=mo>=5?y:y-1;}}
         var o=ensure(ml);
         if(cTot>=0)o.laundry_sales=lnum(r[cTot]);
         if(cDm>=0)o.laundry_dryer_m=lnum(r[cDm]);
@@ -797,9 +842,8 @@ function parseLaundryXlsx(buf){
     }
   }
   // 損益サマリー：経費合計・人件費・営業利益
-  var ps=findSheet('損益サマリー');
-  if(ps){
-    var prows=XLSX.utils.sheet_to_json(ps,{header:1,raw:true});
+  var prows=T.pl;
+  if(prows&&prows.length){
     var phi=-1;for(var i=0;i<prows.length;i++){if((prows[i]||[]).some(function(c){return String(c).indexOf('項目')>=0;})){phi=i;break;}}
     if(phi>=0){
       var colMonth={};(prows[phi]||[]).forEach(function(c,ci){var ml=lmonth(c);if(ml)colMonth[ci]=ml;});
@@ -814,9 +858,8 @@ function parseLaundryXlsx(buf){
     }
   }
   // 稼働率分析：機種タイプ(M/L/XL)ごとに、各月の平均稼働率を算出
-  var us=findSheet('稼働率分析');
-  if(us){
-    var urows=XLSX.utils.sheet_to_json(us,{header:1,raw:true});
+  var urows=T.util;
+  if(urows&&urows.length){
     var acc={m:{},l:{},xl:{},v:{}};
     urows.forEach(function(row){
       var name=String((row&&row[0])||'');
@@ -830,6 +873,19 @@ function parseLaundryXlsx(buf){
   // 値がすべて0/空の月は取り込み対象外
   Object.keys(months).forEach(function(m){var o=months[m];var any=Object.keys(o).some(function(k){var v=o[k];return v!=null&&v!==0&&v!=='';});if(!any)delete months[m];});
   return{months:months,fy:fy};
+}
+// 売上管理シート（Googleスプレッドシート）から届いた表を、その年度のKPIに重ねる。
+// 元の資料が正なので、以前Excelで取り込んだ数字より新しいこちらを優先する。保存はしない（開くたびに読み直す）
+function applyLaundryLive(L){
+  S.laundryLive=null;
+  if(!L)return;
+  var res=parseLaundryRows({summary:L.summary,pl:L.pl,util:L.util}),keys=Object.keys(res.months);
+  if(!keys.length){S.laundryError=S.laundryError||'資料は開けましたが、月の数字が見つかりませんでした（月次サマリー・損益サマリーの形が変わった可能性）';return;}
+  var fy=res.fy;
+  if(!fy){var q=/第\s*(\d+)\s*期/.exec(String(L.name||''));fy=q?(2023+(+q[1])):curFY();}   // 第3期＝2026年度（2026年5月〜）
+  var b=ensureYear(fy);b.kpiData=Object.assign({},b.kpiData);
+  keys.forEach(function(m){var cur=Object.assign({},b.kpiData[m]||{}),o=res.months[m];Object.keys(o).forEach(function(k){if(o[k]!=null)cur[k]=o[k];});b.kpiData[m]=cur;});
+  S.laundryLive={fy:fy,months:FM.filter(function(m){return keys.indexOf(m)>=0;}),name:L.name||'',readAt:L.readAt||''};
 }
 async function handleLaundryXlsx(file){
   if(!file)return;
@@ -1049,6 +1105,9 @@ function buildReportPrompt(m,a){
         +'／販売 '+(x.nights!=null?x.nights+'泊（満室は'+x.cap+'泊）'+(px?dN(x.nights,px.nights,'泊'):''):'未入力')
         +'／稼働率 '+(x.occ!=null?(Math.round(x.occ*10)/10)+'%'+(px&&px.occ!=null?dN(x.occ,px.occ,'%'):''):'—')
         +'／平均単価 '+(x.adr!=null?fmtY(x.adr):'—')+(x.bookings!=null?'／予約 '+x.bookings+'件':'');}).join(nl)
+      +(st.auto&&!st.manual?nl+'  （宿泊管理システムの予約台帳から自動。売上は消費税抜き・宿泊税を除く。消費税込みでは '+fmtY(st.incl)+'）':'')
+      +(st.rentalN?nl+'  場所貸し: '+st.rentalN+'件 '+fmtY(st.rental)+'（税抜）':'')
+      +(st.auto&&st.auto.temp?nl+'  仮予約（まだ売上に数えていない）: '+st.auto.temp+'件':'')
       +nl+'  宿泊合計: 売上 '+fmtY(st.sales)+(pst&&pst.any?dY(st.sales,pst.sales):'（前月は売上なし＝開業した月）')+'／稼働率 '+(st.occ!=null?(Math.round(st.occ*10)/10)+'%':'—')
       +(kpi.stay_note?nl+'  現場メモ: '+kpi.stay_note:'');
   }
@@ -1169,6 +1228,8 @@ async function loadGas(){
       if(j.bsData&&j.bsData.rawData){var pb=parseName(j.bsData.bsName);var bb=ensureYear(pb.fy||BASE_FY);bb.bsData=parseBsCSV(j.bsData.rawData);bb.bsName=pb.name||'（クラウドから）';}
       if(j.bizCsvData&&j.bizCsvData.rawData){var pz=parseName(j.bizCsvData.bizCsvName);var bz=ensureYear(pz.fy||BASE_FY);bz.bizCsv=parseBizCSV(j.bizCsvData.rawData);bz.bizCsvName=pz.name||'（クラウドから）';}
       S.parking=j.parking||null;S.parkingError=j.parkingError||'';
+      S.laundryError=j.laundryError||'';applyLaundryLive(j.laundry);
+      S.stayLive=j.stay||null;S.stayError=j.stayError||'';
       ensureYear(S.fy);activateYear(S.fy);
       S.gasStatus='✅ 同期完了 ('+new Date().toLocaleTimeString('ja-JP')+')';
     }else{S.gasStatus='⚠️ '+(j&&j.error||'エラー');}
@@ -1201,7 +1262,7 @@ var S={
   auth:null,authMsg:'',authBusy:false,
   gasConnected:true,gasStatus:'',gasTesting:false,dbLoading:false,
   bizCsvRaw:'',bizCsvName:'',bizCsv:null,bizUpMonth:'5月',bizMsg:'',bizMetric:'cost',
-  drawer:false,jump:null,plOpen:{},tour:null,parking:null,parkingError:''
+  drawer:false,jump:null,plOpen:{},tour:null,parking:null,parkingError:'',laundryLive:null,laundryError:'',stayLive:null,stayError:''
 };
 
 // ───────── 用語の一言解説（項目名を押す／なぞると出る。右上「見方」で一覧） ─────────
@@ -1651,7 +1712,7 @@ function buildBizStayPrep(){
     +'</div>'
     +(inv.length?'<div class="rows">'+inv.slice(-6).map(function(e){return'<div class="row" style="padding:6px 0;font-size:12.5px"><span class="mut" style="width:34px">'+esc(e.month)+'</span>'+tag(e.type==='plan'?'予定':'実績',e.type==='plan'?'plan':'actual')+'<span class="k">'+esc(e.label)+'</span><span class="v">'+(e.amount?fmtM(e.amount*10000):'—')+'</span></div>';}).join('')+'</div>'
       :'<div class="note">大型支出メモに宿泊関連（新民家・大三俵）の支出を入れると、ここに集まります。</div>')
-    +'<div class="note" style="margin-top:8px">売上・泊数は、各月のページの「宿泊」タブで入れると、ここに実績が出ます。</div>'
+    +'<div class="note" style="margin-top:8px">宿泊管理システムに「本予約・確定」の予約が入ると、ここに実績が自動で出ます。</div>'
     +'</div>';
 }
 function kfBox(label,valHtml,dHtml,cl){return'<div class="kf"><div class="l">'+lab(label)+'</div><div class="v '+(cl||'')+'">'+valHtml+'</div>'+(dHtml||'')+'</div>';}
@@ -1685,7 +1746,7 @@ function buildBizParking(){
 }
 // 事業別の売上（積み上げ）。色は事業に固定（スポーツ＝青／ランドリー＝金／宿泊＝緑／駐車場＝紫）
 function buildBizSalesChart(){
-  var rows=FM.map(function(m){var k=S.kpiData[m]||{};return{m:m,v:[(num_(k.aqxia_sales)||0)+(num_(k.air_sales)||0),num_(k.laundry_sales)||0,stayOf(k,m).sales||0,parkOf(k,m).sales||0]};}).filter(function(r){return r.v.some(function(x){return x>0;});});
+  var rows=FM.map(function(m){var k=S.kpiData[m]||{};return{m:m,v:[(num_(k.aqxia_sales)||0)+(num_(k.air_sales)||0),num_(k.laundry_sales)||0,(function(x){return(x.sales||0)+(x.rental||0);})(stayOf(k,m)),parkOf(k,m).sales||0]};}).filter(function(r){return r.v.some(function(x){return x>0;});});
   if(rows.length<1)return'';
   var names=['スポーツクラブ','コインランドリー','宿泊','駐車場'];
   var series=names.map(function(n,i){return{name:n,color:CH4[i],vals:rows.map(function(r){return r.v[i];})};}).filter(function(sr){return sr.vals.some(function(x){return x>0;});});
@@ -1696,13 +1757,13 @@ function buildBizSalesChart(){
 }
 // 12か月表（スポーツクラブ／コインランドリー）。月を横に並べ、行ごとに比べる
 function buildKpiYearTable(){
-  var ms=FM.filter(function(m){return !!S.kpiData[m]||!!parkAuto(m);});
+  var ms=FM.filter(function(m){return !!S.kpiData[m]||!!parkAuto(m)||stayOf(S.kpiData[m],m).any;});
   if(!ms.length)return'';
   function num(v,u){if(v==null||v===''||isNaN(v))return'<span class="mut">—</span>';return u==='man'?fmtM(v):u==='man1'?fmtM1(v):u==='pct'?pct(v,1):u==='yen'?Number(Math.round(v)).toLocaleString()+'円':Number(v).toLocaleString();}
   function table(title,rows,good){
     var head='<tr><th>項目</th>'+ms.map(function(m){return'<th class="num">'+esc(m)+'</th>';}).join('')+'</tr>';
     var body=rows.map(function(r){
-      var cells=ms.map(function(m,i){var v=r.get(S.kpiData[m],m);var pv=i>0?r.get(S.kpiData[ms[i-1]],ms[i-1]):null;var cl='';
+      var cells=ms.map(function(m,i){var v=r.get(S.kpiData[m]||{},m);var pv=i>0?r.get(S.kpiData[ms[i-1]]||{},ms[i-1]):null;var cl='';
         if(v!=null&&pv!=null&&!isNaN(v)&&!isNaN(pv)&&v!==pv){cl=((r.good||1)*(v-pv)>0)?'pos':'neg';}
         return'<td class="num '+cl+'">'+num(v,r.u)+'</td>';}).join('');
       return'<tr><td>'+lab(r.label)+'</td>'+cells+'</tr>';}).join('');
@@ -1719,14 +1780,14 @@ function buildKpiYearTable(){
     {label:'AQXIA ARPU（円/月）',u:'yen',get:function(k){return k.aqxia_arpu;}},
     {label:'AIR ARPU（円/月）',u:'yen',get:function(k){return k.air_arpu;}},
     {label:'低稼働枠数',u:'num',good:-1,get:function(k){return k.low_slots;}}
-  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m],m);return v!=null&&v!==''&&!isNaN(v);});});
+  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m]||{},m);return v!=null&&v!==''&&!isNaN(v);});});
   var ld=[
     {label:'売上合計',u:'man',get:function(k){return k.laundry_sales;}},
     {label:'営業利益',u:'man',get:function(k){return k.laundry_op;}},
     {label:'経費合計',u:'man',good:-1,get:function(k){return k.laundry_expense;}},
     {label:'全体稼働率',u:'pct',get:function(k){return k.laundry_util;}},
     {label:'両替機（抜取）',u:'man',get:function(k){return k.laundry_changer;}}
-  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m],m);return v!=null&&v!==''&&!isNaN(v);});});
+  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m]||{},m);return v!=null&&v!==''&&!isNaN(v);});});
   function stF(key,what){return function(k,m){var x=stayOf(k,m).list.filter(function(y){return y.f.key===key;})[0];return x&&x.has?x[what]:null;};}
   var sy=[
     {label:'宿泊 売上合計',u:'man1',get:function(k,m){var x=stayOf(k,m);return x.any?x.sales:null;}},
@@ -1737,12 +1798,12 @@ function buildKpiYearTable(){
     {label:'The Pillar 売上',u:'man1',get:stF('pillar','sales')},
     {label:'The Pillar 販売室泊数',u:'num',get:stF('pillar','nights')},
     {label:'The Pillar 稼働率',u:'pct',get:stF('pillar','occ')}
-  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m],m);return v!=null&&v!==''&&!isNaN(v);});});
+  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m]||{},m);return v!=null&&v!==''&&!isNaN(v);});});
   var pkr=[
     {label:'駐車場 売上',u:'man1',get:function(k,m){return parkOf(k,m).sales;}},
     {label:'契約台数',u:'num',get:function(k,m){return parkOf(k,m).contracts;}},
     {label:'稼働率',u:'pct',get:function(k,m){return parkOf(k,m).occ;}}
-  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m],m);return v!=null&&v!==''&&!isNaN(v);});});
+  ].filter(function(r){return ms.some(function(m){var v=r.get(S.kpiData[m]||{},m);return v!=null&&v!==''&&!isNaN(v);});});
   return(sc.length?table('スポーツクラブ 月ごとの一覧',sc):'')+(ld.length?table('コインランドリー 月ごとの一覧',ld):'')+(sy.length?table('宿泊 月ごとの一覧',sy):'')+(pkr.length?table('駐車場 月ごとの一覧',pkr):'');
 }
 function buildDeptTable(months){
@@ -1833,11 +1894,12 @@ function buildFinance(m,md,has){
     // KPI（現場の売上）を優先。MFの部門別は部門が付いていない売上が多く、事業ごとの実感と合わないため予備扱い
     var stR=stayOf(kp,m),pkR=parkOf(kp,m);
     if(kp.aqxia_sales||kp.air_sales||kp.laundry_sales||stR.any||pkR.sales){
-      revSrc='スポーツクラブのKPI・ランドリーExcel・宿泊と駐車場の入力';
+      revSrc='スポーツクラブのKPI・ランドリーの売上管理・宿泊管理・駐車場の台帳';
       if(kp.aqxia_sales)revSub.push({key:'スポーツクラブ AQXIA',calc:kp.aqxia_sales});
       if(kp.air_sales)revSub.push({key:'スポーツクラブ AIR',calc:kp.air_sales});
       if(kp.laundry_sales)revSub.push({key:'コインランドリー',calc:kp.laundry_sales});
       stR.list.forEach(function(x){if(x.sales)revSub.push({key:'宿泊 '+x.f.name,calc:x.sales});});
+      if(stR.rental)revSub.push({key:'宿泊 場所貸し',calc:stR.rental});
       if(pkR.sales)revSub.push({key:'駐車場',calc:pkR.sales});
     }else if(bd&&((bd.gym||{})['売上高']||(bd.laundry||{})['売上高']||(bd.stay||{})['売上高']||(bd.parking||{})['売上高'])){
       revSrc='部門別集計表（部門が付いていない売上は差額に入ります）';
@@ -1934,22 +1996,26 @@ function buildKpi(m){
 // ───────── 宿泊・駐車場（数字は手で入れる。稼働率・平均単価は計算で出す） ─────────
 function buildStay(m){
   var k=S.kpiData[m]||{},edit=(S.kpiEditMode===m),st=stayOf(k,m),pm=prevM(m),ps=pm?stayOf(S.kpiData[pm],pm):null;if(ps&&!ps.any)ps=null;
+  var a=st.auto,live=!!S.stayLive;
   var right=edit?'<button class="btn sm" data-act="kpi-cancel">キャンセル</button><button class="btn sm pri" data-act="kpi-save">保存</button>'
-    :'<button class="btn sm" data-act="kpi-edit">'+(st.any?'数字を直す':'数字を入れる')+'</button>';
-  var html=secH('stay','宿泊（The Perch／The Pillar）',st.any?m+'の実績':'未入力',right);
+    :'<button class="btn sm'+(live?' ghost':'')+'" data-act="kpi-edit">'+(live?'手で直す':st.any?'数字を直す':'数字を入れる')+'</button>';
+  var html=secH('stay','宿泊（The Perch／The Pillar）',st.any?m+'の実績'+(a&&!st.manual?'・宿泊管理システムから自動':''):(live?'この月の予約はまだありません':'未入力'),right)
+    +(S.stayError?'<div class="msg ng" style="margin:0 0 10px">宿泊管理システムの台帳を読めませんでした（'+esc(S.stayError)+'）。手で入れた数字だけを出しています。</div>':'');
   if(edit){
-    var blocks=STAY.map(function(f){var p='stay_'+f.key+'_';
-      function inp(key,label,ph){return'<div class="kf"><div class="l">'+esc(label)+'</div><input class="kpi-field" data-key="'+p+key+'" type="text" inputmode="numeric" value="'+esc(k[p+key]!=null?k[p+key]:'')+'" placeholder="'+ph+'"/></div>';}
+    var blocks=st.list.map(function(x){var f=x.f,p='stay_'+f.key+'_',af=x.auto;
+      function inp(key,label,ph){return'<div class="kf"><div class="l">'+esc(label)+'</div><input class="kpi-field" data-key="'+p+key+'" type="text" inputmode="numeric" value="'+esc(k[p+key]!=null?k[p+key]:'')+'" placeholder="'+esc(ph)+'"/></div>';}
       return'<div class="card"><div class="ch">'+esc(f.name)+'<span class="r">'+esc(f.ja)+'</span></div><div class="kgrid">'
-        +inp('sales','売上（円）','円')+inp('nights',f.rooms>1?'販売室泊数（4室の合計）':'販売泊数（売れた夜の数）','泊')+inp('bookings','予約件数（分かれば）','件')+'</div>'
-        +'<div class="note" style="margin-top:8px">'+esc(m)+'は'+daysIn(m)+'日あります。'+(f.rooms>1?'4室×'+daysIn(m)+'日＝'+(f.rooms*daysIn(m))+'室泊で満室です。':'最大'+daysIn(m)+'泊です。')+'稼働率と平均単価は自動で計算します。</div></div>';}).join('');
+        +inp('sales','売上（円・税抜）',af?'自動：'+af.net.toLocaleString():'円')+inp('nights',x.rooms>1?'販売室泊数（'+x.rooms+'室の合計）':'販売泊数（売れた夜の数）',af?'自動：'+af.nights:'泊')+inp('bookings','予約件数（分かれば）',af?'自動：'+af.bookings:'件')+'</div>'
+        +'<div class="note" style="margin-top:8px">'+esc(m)+'は'+daysIn(m)+'日あります。'+(x.rooms>1?x.rooms+'室×'+daysIn(m)+'日＝'+x.cap+'室泊で満室です。':'最大'+daysIn(m)+'泊です。')+'稼働率と平均単価は自動で計算します。</div></div>';}).join('');
     return html+'<div class="grid" style="gap:12px">'+blocks
       +'<div class="card"><div class="ch">メモ</div><textarea class="kpi-field" data-key="stay_note" rows="3" placeholder="この月の出来事や気づき（報告書にも渡ります）">'+esc(k.stay_note||'')+'</textarea>'
-      +'<div class="note" style="margin-top:8px">まだ動いていない施設は空欄のままで構いません。数字を消したいときは欄を空にして保存します。</div></div></div>';
+      +'<div class="note" style="margin-top:8px">'+(live?'<b>空欄のままなら、宿泊管理システムの数字をそのまま使います。</b>ここに数字を入れた施設だけ、手入力を優先します。':'まだ動いていない施設は空欄のままで構いません。')+'数字を消したいときは欄を空にして保存します。</div></div></div>';
   }
-  if(!st.any)return html+'<div class="card"><div class="empty"><b>'+esc(m)+'の宿泊の数字がまだありません</b>The Perch（新民家）と The Pillar（大三俵）の「売上」と「売れた泊数」を入れると、稼働率と平均単価を計算して出します。<div style="margin-top:14px"><button class="btn pri" data-act="kpi-edit">数字を入れる</button></div></div></div>';
+  if(!st.any)return html+'<div class="card"><div class="empty"><b>'+esc(m)+'の宿泊の数字がまだありません</b>'
+    +(live?'宿泊管理システムに、この月の「本予約・確定・滞在中・退室済」の予約が入ると自動で出ます。'+(a&&a.temp?'<br>いま「仮予約」が'+a.temp+'件あります。仮予約は売上に数えません。':''):'The Perch（新民家）と The Pillar（大三俵）の「売上」と「売れた泊数」を入れると、稼働率と平均単価を計算して出します。')
+    +'<div style="margin-top:14px"><button class="btn'+(live?'':' pri')+'" data-act="kpi-edit">手で入れる</button></div></div></div>';
   var tiles='<div class="grid g4" style="margin-bottom:12px">'
-    +tile({label:'宿泊 売上合計',value:fmtM1(st.sales),cls:'gold',d:ps?delta(st.sales,ps.sales,'man',1):''})
+    +tile({label:'宿泊 売上合計',value:fmtM1(st.sales),cls:'gold',sub:'税抜',d:ps?delta(st.sales,ps.sales,'man',1):''})
     +tile({label:'販売泊数',value:st.nights.toLocaleString(),small:'泊',sub:'満室は'+st.cap+'泊',d:ps?delta(st.nights,ps.nights,'haku',1):''})
     +tile({label:'稼働率',value:pct(st.occ,1),bar:(st.occ||0)/100,d:ps&&ps.occ!=null?delta(st.occ,ps.occ,'pct',1):''})
     +tile({label:'平均単価',value:st.adr!=null?Math.round(st.adr).toLocaleString():'—',small:st.adr!=null?'円/泊':'',d:ps&&ps.adr!=null&&st.adr!=null?delta(st.adr,ps.adr,'yen',1):''})
@@ -1957,12 +2023,21 @@ function buildStay(m){
   var cards=st.list.filter(function(x){return x.has;}).map(function(x){var px=ps?ps.list.filter(function(y){return y.f.key===x.f.key;})[0]:null;if(px&&!px.has)px=null;
     return'<div class="card"><div class="ch">'+esc(x.f.name)+'<span class="r">'+esc(x.f.ja)+'</span></div><div class="grid g2" style="gap:8px">'
       +kfBox('売上',x.sales!=null?fmtY(x.sales):'—',px&&px.sales!=null&&x.sales!=null?delta(x.sales,px.sales,'yen',1):'')
-      +kfBox(x.f.rooms>1?'販売室泊数':'販売泊数',x.nights!=null?x.nights+'<small style="font-size:11px;color:var(--mut)"> 泊／'+x.cap+'</small>':'—',px&&px.nights!=null&&x.nights!=null?delta(x.nights,px.nights,'haku',1):'')
+      +kfBox(x.rooms>1?'販売室泊数':'販売泊数',x.nights!=null?x.nights+'<small style="font-size:11px;color:var(--mut)"> 泊／'+x.cap+'</small>':'—',px&&px.nights!=null&&x.nights!=null?delta(x.nights,px.nights,'haku',1):'')
       +kfBox('稼働率',pct(x.occ,1),px&&px.occ!=null&&x.occ!=null?delta(x.occ,px.occ,'pct',1):'')
       +kfBox('平均単価',x.adr!=null?Math.round(x.adr).toLocaleString()+'<small style="font-size:11px;color:var(--mut)"> 円/泊</small>':'—',px&&px.adr!=null&&x.adr!=null?delta(x.adr,px.adr,'yen',1):'')
       +(x.bookings!=null?kfBox('予約件数',x.bookings+'<small style="font-size:11px;color:var(--mut)"> 件</small>',''):'')
       +'</div></div>';}).join('');
-  return html+tiles+'<div class="grid g2">'+cards+'</div>'
+  var extra='';
+  if(a){
+    extra='<div class="card" style="margin-top:12px"><div class="ch">宿泊管理システムの数字<span class="r">予約の台帳から・開くたびに読み直し</span></div><div class="grid g4">'
+      +kfBox('宿泊売上（消費税込み）',fmtY(st.incl),'')+kfBox('うち税抜',fmtY(st.list.reduce(function(n,x){return n+(x.auto?x.auto.net:0);},0)),'')
+      +kfBox('場所貸し',st.rentalN?st.rentalN+'<small style="font-size:11px;color:var(--mut)"> 件</small> '+fmtY(st.rental):'なし','')
+      +kfBox('仮予約',a.temp?a.temp+'<small style="font-size:11px;color:var(--mut)"> 件</small>':'なし','',a.temp?'':'')+'</div>'
+      +'<div class="note" style="margin-top:8px">数えているのは「本予約・確定・滞在中・退室済」の宿泊です。仮予約とキャンセルは入りません。売上は宿泊税を除き、ダッシュボードでは消費税も抜いて出しています。'
+      +(st.manual?'<br><b>この月は手で入れた数字を優先している施設があります。</b>自動に戻すには「手で直す」で欄を空にして保存します。':'')+'</div></div>';
+  }
+  return html+tiles+'<div class="grid g2">'+cards+'</div>'+extra
     +'<div class="note" style="margin-top:10px">稼働率＝売れた泊数 ÷（部屋数×'+daysIn(m)+'日）。月の途中で開業した月は低く出ます。'+(k.stay_note?'<br>メモ：'+esc(k.stay_note):'')+'</div>';
 }
 function buildParking(m){
@@ -2000,9 +2075,11 @@ function buildParking(m){
 function buildLaundry(m){
   var k=S.kpiData[m]||{};
   var any=['laundry_dryer_m','laundry_dryer_l','laundry_washer','laundry_washer_v','laundry_changer','laundry_sales'].some(function(x){return k[x]!=null&&k[x]!=='';});
-  var html=secH('laundry','コインランドリー 283',any?m+'の実績':'Excel未取込','<button class="btn sm" data-act="laundry-file">Excelで更新</button>')
+  var live=(S.laundryLive&&S.laundryLive.fy===S.fy)?S.laundryLive:null;
+  var html=secH('laundry','コインランドリー 283',any?m+'の実績'+(live?'・売上管理シートから自動':''):(live?'この月の数字はまだありません':'未取込'),live?'':'<button class="btn sm" data-act="laundry-file">Excelで更新</button>')
+    +(S.laundryError?'<div class="msg ng" style="margin:0 0 10px">売上管理シートを自動で読めませんでした（'+esc(S.laundryError)+'）。前に取り込んだ数字を出しています。</div>':'')
     +(S.laundryMsg?'<div class="msg '+(S.laundryMsg.indexOf('⚠️')>=0?'ng':S.laundryMsg.indexOf('込み中')>=0?'busy':'ok')+'" style="margin:0 0 10px">'+esc(S.laundryMsg)+'</div>':'');
-  if(!any)return html+'<div class="card"><div class="empty"><b>'+esc(m)+'のコインランドリー実績がありません</b>売上管理Excel（.xlsx）を「Excelで更新」で読み込むと、機種別の売上と稼働率が入ります。</div></div>';
+  if(!any)return html+'<div class="card"><div class="empty"><b>'+esc(m)+'のコインランドリー実績がありません</b>'+(live?'「'+esc(live.name)+'」にこの月の数字が入ると、自動で出ます。':'')+(live?'':'売上管理Excel（.xlsx）を「Excelで更新」で読み込むと、機種別の売上と稼働率が入ります。')+'</div></div>';
   function mach(nm,sp,v,u){return'<div class="m"><div class="nm">'+esc(nm)+'</div><div class="sp">'+esc(sp)+'</div><div class="v">'+(v!=null?fmtY(v):'—')+'</div><div class="u">稼働率 '+(u!=null?pct(u,1):'—')+'</div><div class="bar"><i style="width:'+Math.min(100,u||0)+'%"></i></div></div>';}
   var pk=prevM(m)?(S.kpiData[prevM(m)]||{}):{};
   return html+'<div class="grid g4" style="margin-bottom:12px">'
@@ -2101,7 +2178,7 @@ function buildDrawer(){
   var bsOk=Object.keys(S.bsData||{}).length>0;
   function imp(t,d,ctl,now,st){return'<div class="imp"><div class="t">'+esc(t)+(st?tag(st[0],st[1]):'')+'</div><div class="d">'+d+'</div><div class="ctl">'+ctl+'</div>'+(now?'<div class="now">'+esc(now)+'</div>':'')+'</div>';}
   return'<div class="hd"><b>データ取込（'+esc(fyLabel(S.fy))+'）</b><button class="x" data-act="drawer-close">✕</button></div><div class="bd">'
-    +'<div class="note" style="margin-bottom:12px">どれも読み込むとすぐ画面に反映し、Google Sheets にも保存します。<b>宿泊</b>は各月のページの「宿泊」タブで数字を入れます。<b>駐車場</b>は月極駐車場システムの台帳から自動で入ります。</div>'
+    +'<div class="note" style="margin-bottom:12px">どれも読み込むとすぐ画面に反映し、Google Sheets にも保存します。<b>コインランドリー</b>は売上管理シート、<b>宿泊</b>は宿泊管理システム、<b>駐車場</b>は月極駐車場システムから自動で入ります。</div>'
     +imp('損益計算書（年度全体）','マネーフォワード → レポート → <b>損益計算書（月次推移）</b> → CSV出力。1年分がまとめて入ります。',
       '<input id="csv-input" type="file" accept=".csv" style="display:none"><button class="btn pri sm" data-act="file" data-for="csv-input">CSVを選ぶ</button>',S.csvName?'取込済：'+S.csvName:'未取込',S.csvName?['取込済','pos']:['未','mut'])
     +imp('貸借対照表','レポート → <b>貸借対照表_残高試算表</b> → CSV出力（損益計算書_残高試算表ではありません）。',
@@ -2112,8 +2189,10 @@ function buildDrawer(){
     +(S.bizMsg?'<div class="msg '+(S.bizMsg.indexOf('⚠️')>=0?'ng':'ok')+'" style="margin:-4px 0 10px">'+esc(S.bizMsg)+'</div>':'')
     +imp('スポーツクラブKPI（'+esc(S.selMonth)+'）','瑞慶覧さんのKPI報告 PDF／docx。<b>いま開いている月</b>に入ります。月を変えるときは先に月タブを切り替えてください。',
       '<input id="kpi-input" type="file" accept=".pdf,.docx,.doc,.txt" style="display:none"><button class="btn pri sm" data-act="file" data-for="kpi-input">PDF/docxを選ぶ</button>',S.kpiData[S.selMonth]?S.selMonth+'は取込済':'','')
-    +imp('コインランドリー売上管理Excel','「第3期コインランドリー売上管理.xlsx」。月次サマリー・損益サマリー・稼働率分析の3シートから、入っている月をすべて取り込みます。',
-      '<input id="laundry-xlsx" type="file" accept=".xlsx" style="display:none"><button class="btn pri sm" data-act="file" data-for="laundry-xlsx">Excelを選ぶ</button>',lastLaundry()?'直近：'+lastLaundry().m:'未取込','')
+    +((S.laundryLive&&S.laundryLive.fy===S.fy)
+      ?imp('コインランドリー売上管理','「'+esc(S.laundryLive.name)+'」（Googleスプレッドシート）から、<b>開くたびに自動で読み込みます</b>。Excelの取込は要りません。月次サマリー・損益サマリー・稼働率分析の3シートを読んでいます。','<span class="note">読めた月：'+esc(S.laundryLive.months.join('・'))+'</span>','最後に読んだ時刻：'+esc(S.laundryLive.readAt),['自動','pos'])
+      :imp('コインランドリー売上管理Excel','「第3期コインランドリー売上管理.xlsx」。月次サマリー・損益サマリー・稼働率分析の3シートから、入っている月をすべて取り込みます。'+(S.laundryError?'<br><b>自動の読み込みは失敗しています：'+esc(S.laundryError)+'</b>':''),
+      '<input id="laundry-xlsx" type="file" accept=".xlsx" style="display:none"><button class="btn pri sm" data-act="file" data-for="laundry-xlsx">Excelを選ぶ</button>',lastLaundry()?'直近：'+lastLaundry().m:'未取込',''))
     +'<div style="display:flex;gap:8px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><button class="btn sm" data-act="sync">Sheetsから読み直す</button><span class="note">'+esc(S.gasStatus||'')+'</span></div>'
     +'</div>';
 }
@@ -2140,7 +2219,7 @@ var TOURS={
     {sel:'#finance .card .rows',t:'損益計算書',x:'合計の行だけを出しています。「売上高」「販管費合計」「営業利益」の横の ▸ を押すと内訳が開きます。売上高は事業ごと、販管費は科目ごとです。'},
     {sel:'#finance .g12',t:'月末残高と大型支出',x:'月末の現金・預金の合計を入れる場所と、その月の大きな支払いのメモ。ここに入れたものが年度全体の「資金繰り」に集まります。'},
     {sec:'kpi',sel:'#kpi',t:'スポーツクラブ',x:'瑞慶覧さんのKPI報告を読み込んだ数字。売上・会員・稼働・所感の4つの枠に分け、入っている項目だけを出します。「A4で印刷」で朝礼用に1枚にできます。'},
-    {sec:'stay',sel:'#stay',t:'宿泊・駐車場',x:'「宿泊」タブは、その月の売上と売れた泊数を手で入れる場所です。稼働率と平均単価は自動で計算します。「駐車場」タブは、月極駐車場システムの契約と入金から自動で出ます。どちらも年度全体の「事業別」と経営報告書に反映されます。'},
+    {sec:'stay',sel:'#stay',t:'宿泊・駐車場',x:'「宿泊」タブは宿泊管理システムの予約から、「駐車場」タブは月極駐車場システムの契約と入金から、自動で出ます。稼働率と平均単価は計算で出します。どちらも年度全体の「事業別」と経営報告書に反映されます。'},
     {sec:'report',sel:'#report',t:'経営報告書',x:'その月の数字と、進捗・課題・来月の支出・メッセージを入力すると、AIが報告書の下書きを作ります。「内容を直す」で本文を手で直せます。'}
   ]}
 };

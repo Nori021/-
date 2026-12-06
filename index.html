@@ -374,7 +374,7 @@ input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
 <aside class="drawer" id="drawer"></aside>
 <div id="tour"></div>
 <script>
-var APP_VERSION='v35';
+var APP_VERSION='v36';
 // ===== 以下は v24 から引き継いだ計算・取込ロジック（画面は含まない） =====
 var FM=['5月','6月','7月','8月','9月','10月','11月','12月','1月','2月','3月','4月'];
 // ── 年度（5月始まり） ────────────────────────────────────────
@@ -817,16 +817,19 @@ function parseLaundryXlsx(buf){
 // 自動読み込みでは、日付のセルは 'yyyy-MM-dd' の文字で届く（GAS側でそう直している）
 function parseLaundryRows(T){
   T=T||{};
-  var months={},fy=null;
+  var months={},fy=null,summaryMiss=false;
   function ensure(m){if(!months[m])months[m]={};return months[m];}
   // 月次サマリー：売上・機器別・両替機・稼働率
   var rows=T.summary;
   if(rows&&rows.length){
-    var hi=-1;for(var i=0;i<rows.length;i++){if((rows[i]||[]).some(function(c){return String(c).indexOf('月次売上合計')>=0;})){hi=i;break;}}
+    // 見出しの行＝「売上合計」と「乾燥機」の両方がある行。2026-12-06：シートの見出しが「月次売上合計」→「売上合計（基準変更あり）」に変わり、
+    // 売上だけ黙って古い数字のままになった。見出しの言い回しが少し変わっても読めるようにし、読めないときは summaryMiss で知らせる
+    var hi=-1;for(var i=0;i<rows.length;i++){var rr=(rows[i]||[]).map(function(c){return String(c==null?'':c);});if(rr.some(function(c){return c.indexOf('売上合計')>=0;})&&rr.some(function(c){return c.indexOf('乾燥機')>=0;})){hi=i;break;}}
+    if(hi<0)summaryMiss=true;
     if(hi>=0){
       var hdr=(rows[hi]||[]).map(function(c){return String(c==null?'':c);});
       function col(kw){for(var c=0;c<hdr.length;c++){if(hdr[c].indexOf(kw)>=0)return c;}return -1;}
-      var cDm=col('乾燥機(中)'),cDl=col('乾燥機(大)'),cW=col('洗濯乾燥機'),cWv=col('洗濯機'),cTot=col('月次売上合計'),cChg=col('両替機'),cUtil=col('稼働率');
+      var cDm=col('乾燥機(中)'),cDl=col('乾燥機(大)'),cW=col('洗濯乾燥機'),cWv=col('洗濯機'),cTot=col('売上合計'),cChg=col('両替機'),cUtil=col('稼働率');
       for(var i=hi+1;i<rows.length;i++){
         var r=rows[i]||[];var ml=lmonth(r[0]);if(!ml)continue;
         if(fy==null){var dq=(r[0] instanceof Date&&!isNaN(r[0]))?[0,r[0].getFullYear(),r[0].getMonth()+1]:/^(\d{4})\D(\d{1,2})\D\d{1,2}/.exec(String(r[0]));if(dq){var y=+dq[1],mo=+dq[2];fy=mo>=5?y:y-1;}}
@@ -872,7 +875,8 @@ function parseLaundryRows(T){
   }
   // 値がすべて0/空の月は取り込み対象外
   Object.keys(months).forEach(function(m){var o=months[m];var any=Object.keys(o).some(function(k){var v=o[k];return v!=null&&v!==0&&v!=='';});if(!any)delete months[m];});
-  return{months:months,fy:fy};
+  if(rows&&rows.length&&!summaryMiss&&!Object.keys(months).some(function(m){return months[m].laundry_sales!=null;}))summaryMiss=true;
+  return{months:months,fy:fy,summaryMiss:summaryMiss};
 }
 // 売上管理シート（Googleスプレッドシート）から届いた表を、その年度のKPIに重ねる。
 // 元の資料が正なので、以前Excelで取り込んだ数字より新しいこちらを優先する。保存はしない（開くたびに読み直す）
@@ -886,6 +890,7 @@ function applyLaundryLive(L){
   var b=ensureYear(fy);b.kpiData=Object.assign({},b.kpiData);
   keys.forEach(function(m){var cur=Object.assign({},b.kpiData[m]||{}),o=res.months[m];Object.keys(o).forEach(function(k){if(o[k]!=null)cur[k]=o[k];});b.kpiData[m]=cur;});
   S.laundryLive={fy:fy,months:FM.filter(function(m){return keys.indexOf(m)>=0;}),name:L.name||'',readAt:L.readAt||''};
+  if(res.summaryMiss)S.laundryError=S.laundryError||'「月次サマリー」の表から売上を読み取れませんでした（見出しの形が変わった可能性）。売上・機種別・稼働率は古い数字のままです';
 }
 async function handleLaundryXlsx(file){
   if(!file)return;

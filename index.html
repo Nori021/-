@@ -374,7 +374,7 @@ input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
 <aside class="drawer" id="drawer"></aside>
 <div id="tour"></div>
 <script>
-var APP_VERSION='v37';
+var APP_VERSION='v38';
 // ===== 以下は v24 から引き継いだ計算・取込ロジック（画面は含まない） =====
 var FM=['5月','6月','7月','8月','9月','10月','11月','12月','1月','2月','3月','4月'];
 // ── 年度（5月始まり） ────────────────────────────────────────
@@ -466,7 +466,7 @@ var KPI_FIELDS=[
 ];
 // ── 宿泊・駐車場の計算（入力は 売上・泊数・契約台数 だけ。割り算はここで）──────────
 var STAY=[{key:'perch',name:'The Perch',ja:'新民家・一棟貸し',rooms:1},{key:'pillar',name:'The Pillar',ja:'大三俵・4室',rooms:4}];
-var PARKING_TOTAL_DEFAULT=26; // 平良下里・月極。貸せる台数（2026-11-27時点）。月ごとに上書きできる
+var PARKING_TOTAL_DEFAULT=25; // 平良下里・月極。貸せる台数（2026-12-07 岡村さん「25だね」。v37までは26）。月ごとに上書きできる
 function num_(v){return(v==null||v===''||isNaN(v))?null:+v;}
 function daysIn(m){var mo=parseInt(m,10);var y=mo>=5?S.fy:S.fy+1;return new Date(y,mo,0).getDate();}
 // ── 宿泊管理システム（Perch & Pillar 宿泊管理）との連動（v35・2026-12-04）────────────

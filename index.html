@@ -374,7 +374,7 @@ input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
 <aside class="drawer" id="drawer"></aside>
 <div id="tour"></div>
 <script>
-var APP_VERSION='v36';
+var APP_VERSION='v37';
 // ===== 以下は v24 から引き継いだ計算・取込ロジック（画面は含まない） =====
 var FM=['5月','6月','7月','8月','9月','10月','11月','12月','1月','2月','3月','4月'];
 // ── 年度（5月始まり） ────────────────────────────────────────
@@ -473,7 +473,8 @@ function daysIn(m){var mo=parseInt(m,10);var y=mo>=5?S.fy:S.fy+1;return new Date
 // GAS が予約の台帳を読んで S.stayLive に入れる。受け取るのは 客室・日付・状態・金額 だけ（お客様の名前・連絡先は受け取らない）。
 // 数え方は宿泊管理の monthlyMetrics と同じ：本予約・確定・滞在中・退室済 の「宿泊」だけ。泊数はその月にかかる夜の数。
 // 売上は1泊ごとの料金（宿泊税を除く）をその月の分だけ足す。料金の明細が無い予約は、宿泊料金合計を泊数で均等に割る。
-// ダッシュボードでは消費税を抜いて出す（マネーフォワードの売上高と同じ数え方。駐車場と同じ決め）。向こうの式を変えたらここも変える。
+// ダッシュボードでは消費税込みで出す（v37・2026-12-06。マネーフォワードが税込経理なので売上高と同じ数え方。駐車場も同じ決め）。
+// f.net（税抜）は「うち消費税」を出すためだけに持つ。向こうの式を変えたらここも変える。
 function stayFacKey(room){var t=String(room.property||'')+' '+String(room.name||'');return /新民家|perch/i.test(t)?'perch':/大三俵|pillar/i.test(t)?'pillar':null;}
 function dayDiff_(a,b){return Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/86400000);}
 function stayAuto(m){
@@ -502,16 +503,16 @@ function stayAuto(m){
 }
 // 手で入れた項目は手入力を優先。無ければ宿泊管理システムの数字
 function stayOf(k,m){
-  k=k||{};var a=stayAuto(m),out={list:[],sales:0,nights:0,cap:0,bookings:0,any:false,auto:a,rental:0,rentalN:0,incl:0,manual:false};
+  k=k||{};var a=stayAuto(m),out={list:[],sales:0,nights:0,cap:0,bookings:0,any:false,auto:a,rental:0,rentalN:0,incl:0,tax:0,manual:false};
   STAY.forEach(function(f){var p='stay_'+f.key+'_',ms=num_(k[p+'sales']),mn=num_(k[p+'nights']),mb=num_(k[p+'bookings']);
     var af=a&&a.fac[f.key]&&a.fac[f.key].nights>0?a.fac[f.key]:null;
-    var sv=ms!=null?ms:(af?af.net:null),n=mn!=null?mn:(af?af.nights:null),b=mb!=null?mb:(af?af.bookings:null);
+    var sv=ms!=null?ms:(af?af.incl:null),n=mn!=null?mn:(af?af.nights:null),b=mb!=null?mb:(af?af.bookings:null);
     var rooms=(a&&a.rooms[f.key])||f.rooms,cap=rooms*daysIn(m),has=(sv!=null||n!=null);
     if(ms!=null||mn!=null)out.manual=true;
     out.list.push({f:f,rooms:rooms,sales:sv,nights:n,bookings:b,cap:cap,occ:n!=null?n/cap*100:null,adr:(sv!=null&&n)?sv/n:null,has:has,auto:af});
     if(has){out.any=true;out.sales+=sv||0;out.nights+=n||0;out.cap+=cap;out.bookings+=b||0;}
-    if(af)out.incl+=af.incl;});
-  if(a)Object.keys(a.fac).forEach(function(key){out.rental+=a.fac[key].rentalNet;out.rentalN+=a.fac[key].rentalN;});
+    if(af){out.incl+=af.incl;out.tax+=af.incl-af.net;}});
+  if(a)Object.keys(a.fac).forEach(function(key){out.rental+=a.fac[key].rentalIncl;out.rentalN+=a.fac[key].rentalN;});
   if(out.rentalN>0)out.any=true;
   out.occ=out.cap?out.nights/out.cap*100:null;out.adr=out.nights?out.sales/out.nights:null;
   return out;
@@ -539,13 +540,14 @@ function parkAuto(m){
   var billed=0,net=0,count=0,paid=0,unpaidN=0;
   P.contracts.forEach(function(c){
     var f=Math.round(parkFeeForMonth(c,y,mo-1,defFee));if(f<=0)return;
-    billed+=f;net+=f-Math.floor(f*10/110);           // 税抜＝税込−内税（10%）。マネーフォワードの売上高と同じ数え方
+    billed+=f;net+=f-Math.floor(f*10/110);           // net は税抜（税込−内税10%）。「うち消費税」を出すためだけに使う
     if((P.payments||[]).some(function(p){return p.contract_id===c.id&&p.month===ym;}))paid+=f;else unpaidN++;
     var cs=String(c.start).slice(0,10),ce=c.end?String(c.end).slice(0,10):'';
     if(cs<=lastYmd&&(!ce||ce>=lastYmd))count++;      // 月末時点で生きている契約
   });
   if(billed<=0&&count<=0)return null;
-  return{sales:net,billed:billed,contracts:count,paid:paid,unpaid:billed-paid,unpaidN:unpaidN,ym:ym};
+  return{sales:billed,net:net,tax:billed-net,billed:billed,contracts:count,   // 売上は税込＝請求額（v37。マネーフォワードが税込経理のため）
+    paid:paid,unpaid:billed-paid,unpaidN:unpaidN,ym:ym};
 }
 // 手で入れた月は手入力を優先。無ければ駐車場システムの数字
 function parkOf(k,m){k=k||{};var a=parkAuto(m),ms=num_(k.parking_sales),mc=num_(k.parking_contracts),t=num_(k.parking_total)||PARKING_TOTAL_DEFAULT;
@@ -1110,8 +1112,8 @@ function buildReportPrompt(m,a){
         +'／販売 '+(x.nights!=null?x.nights+'泊（満室は'+x.cap+'泊）'+(px?dN(x.nights,px.nights,'泊'):''):'未入力')
         +'／稼働率 '+(x.occ!=null?(Math.round(x.occ*10)/10)+'%'+(px&&px.occ!=null?dN(x.occ,px.occ,'%'):''):'—')
         +'／平均単価 '+(x.adr!=null?fmtY(x.adr):'—')+(x.bookings!=null?'／予約 '+x.bookings+'件':'');}).join(nl)
-      +(st.auto&&!st.manual?nl+'  （宿泊管理システムの予約台帳から自動。売上は消費税抜き・宿泊税を除く。消費税込みでは '+fmtY(st.incl)+'）':'')
-      +(st.rentalN?nl+'  場所貸し: '+st.rentalN+'件 '+fmtY(st.rental)+'（税抜）':'')
+      +(st.auto&&!st.manual?nl+'  （宿泊管理システムの予約台帳から自動。売上は消費税込み・宿泊税を除く）':'')
+      +(st.rentalN?nl+'  場所貸し: '+st.rentalN+'件 '+fmtY(st.rental)+'（税込）':'')
       +(st.auto&&st.auto.temp?nl+'  仮予約（まだ売上に数えていない）: '+st.auto.temp+'件':'')
       +nl+'  宿泊合計: 売上 '+fmtY(st.sales)+(pst&&pst.any?dY(st.sales,pst.sales):'（前月は売上なし＝開業した月）')+'／稼働率 '+(st.occ!=null?(Math.round(st.occ*10)/10)+'%':'—')
       +(kpi.stay_note?nl+'  現場メモ: '+kpi.stay_note:'');
@@ -1120,7 +1122,7 @@ function buildReportPrompt(m,a){
   if(pkg.any){parkLine='  売上 '+(pkg.sales!=null?fmtY(pkg.sales)+(ppkg&&ppkg.any?dY(pkg.sales,ppkg.sales):'（前月は売上なし＝貸し始めた月）'):'未入力')
       +'／契約 '+(pkg.contracts!=null?pkg.contracts+'台（貸せるのは'+pkg.total+'台）'+(ppkg&&ppkg.contracts!=null?dN(pkg.contracts,ppkg.contracts,'台'):''):'未入力')
       +'／稼働率 '+(pkg.occ!=null?(Math.round(pkg.occ*10)/10)+'%':'—')
-      +(pkg.auto&&pkg.manualSales==null?nl+'  売上は税抜。請求 '+fmtY(pkg.auto.billed)+'（税込）のうち入金済み '+fmtY(pkg.auto.paid)+'、未入金 '+pkg.auto.unpaidN+'件 '+fmtY(pkg.auto.unpaid)+'（駐車場の台帳から自動）':'')
+      +(pkg.auto&&pkg.manualSales==null?nl+'  売上は税込（請求額と同じ）。請求 '+fmtY(pkg.auto.billed)+'（税込）のうち入金済み '+fmtY(pkg.auto.paid)+'、未入金 '+pkg.auto.unpaidN+'件 '+fmtY(pkg.auto.unpaid)+'（駐車場の台帳から自動）':'')
       +(kpi.parking_note?nl+'  現場メモ: '+kpi.parking_note:'');}
   // 特別損益（経常利益と純利益の差）。債務免除益などの一時的なものを本業と混ぜて語らせない
   var special=cur.net-cur.eco,spLine='';
@@ -2010,7 +2012,7 @@ function buildStay(m){
     var blocks=st.list.map(function(x){var f=x.f,p='stay_'+f.key+'_',af=x.auto;
       function inp(key,label,ph){return'<div class="kf"><div class="l">'+esc(label)+'</div><input class="kpi-field" data-key="'+p+key+'" type="text" inputmode="numeric" value="'+esc(k[p+key]!=null?k[p+key]:'')+'" placeholder="'+esc(ph)+'"/></div>';}
       return'<div class="card"><div class="ch">'+esc(f.name)+'<span class="r">'+esc(f.ja)+'</span></div><div class="kgrid">'
-        +inp('sales','売上（円・税抜）',af?'自動：'+af.net.toLocaleString():'円')+inp('nights',x.rooms>1?'販売室泊数（'+x.rooms+'室の合計）':'販売泊数（売れた夜の数）',af?'自動：'+af.nights:'泊')+inp('bookings','予約件数（分かれば）',af?'自動：'+af.bookings:'件')+'</div>'
+        +inp('sales','売上（円・税込）',af?'自動：'+af.incl.toLocaleString():'円')+inp('nights',x.rooms>1?'販売室泊数（'+x.rooms+'室の合計）':'販売泊数（売れた夜の数）',af?'自動：'+af.nights:'泊')+inp('bookings','予約件数（分かれば）',af?'自動：'+af.bookings:'件')+'</div>'
         +'<div class="note" style="margin-top:8px">'+esc(m)+'は'+daysIn(m)+'日あります。'+(x.rooms>1?x.rooms+'室×'+daysIn(m)+'日＝'+x.cap+'室泊で満室です。':'最大'+daysIn(m)+'泊です。')+'稼働率と平均単価は自動で計算します。</div></div>';}).join('');
     return html+'<div class="grid" style="gap:12px">'+blocks
       +'<div class="card"><div class="ch">メモ</div><textarea class="kpi-field" data-key="stay_note" rows="3" placeholder="この月の出来事や気づき（報告書にも渡ります）">'+esc(k.stay_note||'')+'</textarea>'
@@ -2020,7 +2022,7 @@ function buildStay(m){
     +(live?'宿泊管理システムに、この月の「本予約・確定・滞在中・退室済」の予約が入ると自動で出ます。'+(a&&a.temp?'<br>いま「仮予約」が'+a.temp+'件あります。仮予約は売上に数えません。':''):'The Perch（新民家）と The Pillar（大三俵）の「売上」と「売れた泊数」を入れると、稼働率と平均単価を計算して出します。')
     +'<div style="margin-top:14px"><button class="btn'+(live?'':' pri')+'" data-act="kpi-edit">手で入れる</button></div></div></div>';
   var tiles='<div class="grid g4" style="margin-bottom:12px">'
-    +tile({label:'宿泊 売上合計',value:fmtM1(st.sales),cls:'gold',sub:'税抜',d:ps?delta(st.sales,ps.sales,'man',1):''})
+    +tile({label:'宿泊 売上合計',value:fmtM1(st.sales),cls:'gold',sub:'税込',d:ps?delta(st.sales,ps.sales,'man',1):''})
     +tile({label:'販売泊数',value:st.nights.toLocaleString(),small:'泊',sub:'満室は'+st.cap+'泊',d:ps?delta(st.nights,ps.nights,'haku',1):''})
     +tile({label:'稼働率',value:pct(st.occ,1),bar:(st.occ||0)/100,d:ps&&ps.occ!=null?delta(st.occ,ps.occ,'pct',1):''})
     +tile({label:'平均単価',value:st.adr!=null?Math.round(st.adr).toLocaleString():'—',small:st.adr!=null?'円/泊':'',d:ps&&ps.adr!=null&&st.adr!=null?delta(st.adr,ps.adr,'yen',1):''})
@@ -2036,10 +2038,10 @@ function buildStay(m){
   var extra='';
   if(a){
     extra='<div class="card" style="margin-top:12px"><div class="ch">宿泊管理システムの数字<span class="r">予約の台帳から・開くたびに読み直し</span></div><div class="grid g4">'
-      +kfBox('宿泊売上（消費税込み）',fmtY(st.incl),'')+kfBox('うち税抜',fmtY(st.list.reduce(function(n,x){return n+(x.auto?x.auto.net:0);},0)),'')
+      +kfBox('宿泊売上（税込）',fmtY(st.incl),'')+kfBox('うち消費税',fmtY(st.tax),'')
       +kfBox('場所貸し',st.rentalN?st.rentalN+'<small style="font-size:11px;color:var(--mut)"> 件</small> '+fmtY(st.rental):'なし','')
       +kfBox('仮予約',a.temp?a.temp+'<small style="font-size:11px;color:var(--mut)"> 件</small>':'なし','',a.temp?'':'')+'</div>'
-      +'<div class="note" style="margin-top:8px">数えているのは「本予約・確定・滞在中・退室済」の宿泊です。仮予約とキャンセルは入りません。売上は宿泊税を除き、ダッシュボードでは消費税も抜いて出しています。'
+      +'<div class="note" style="margin-top:8px">数えているのは「本予約・確定・滞在中・退室済」の宿泊です。仮予約とキャンセルは入りません。売上は消費税込みです（マネーフォワードと同じ数え方）。宿泊税は入れていません。'
       +(st.manual?'<br><b>この月は手で入れた数字を優先している施設があります。</b>自動に戻すには「手で直す」で欄を空にして保存します。':'')+'</div></div>';
   }
   return html+tiles+'<div class="grid g2">'+cards+'</div>'+extra
@@ -2055,7 +2057,7 @@ function buildParking(m){
   if(edit){
     function inp(key,label,ph,val){return'<div class="kf"><div class="l">'+esc(label)+'</div><input class="kpi-field" data-key="'+key+'" type="text" inputmode="numeric" value="'+esc(val!=null?val:'')+'" placeholder="'+esc(ph)+'"/></div>';}
     return html+'<div class="grid" style="gap:12px"><div class="card"><div class="ch">'+esc(m)+'の駐車場</div><div class="kgrid">'
-      +inp('parking_sales','売上（円・税抜）',a?'自動：'+a.sales.toLocaleString():'円',k.parking_sales)+inp('parking_contracts','契約台数（月末時点）',a?'自動：'+a.contracts:'台',k.parking_contracts)+inp('parking_total','貸せる台数','台',k.parking_total!=null?k.parking_total:PARKING_TOTAL_DEFAULT)+'</div>'
+      +inp('parking_sales','売上（円・税込）',a?'自動：'+a.sales.toLocaleString():'円',k.parking_sales)+inp('parking_contracts','契約台数（月末時点）',a?'自動：'+a.contracts:'台',k.parking_contracts)+inp('parking_total','貸せる台数','台',k.parking_total!=null?k.parking_total:PARKING_TOTAL_DEFAULT)+'</div>'
       +'<div class="note" style="margin-top:8px">'+(a?'<b>空欄のままなら、駐車場システムの数字をそのまま使います。</b>ここに数字を入れた月だけ、手入力を優先します。':'稼働率（契約台数÷貸せる台数）と空きの台数は自動で計算します。')+'貸せる台数は、区画が増えたり減ったりした月だけ直してください。</div></div>'
       +'<div class="card"><div class="ch">メモ</div><textarea class="kpi-field" data-key="parking_note" rows="3" placeholder="この月の出来事や気づき（報告書にも渡ります）">'+esc(k.parking_note||'')+'</textarea></div></div>';
   }
@@ -2063,14 +2065,14 @@ function buildParking(m){
   var src='';
   if(a){
     src='<div class="card" style="margin-bottom:12px"><div class="ch">請求と入金<span class="r">駐車場システムの台帳から・税込</span></div><div class="grid g4">'
-      +kfBox('請求（税込）',fmtY(a.billed),'')+kfBox('入金済み',fmtY(a.paid),'',a.paid>=a.billed?'pos':'')
+      +kfBox('請求＝売上（税込）',fmtY(a.billed),'')+kfBox('入金済み',fmtY(a.paid),'',a.paid>=a.billed?'pos':'')
       +kfBox('未入金',a.unpaidN?a.unpaidN+'<small style="font-size:11px;color:var(--mut)"> 件</small> '+fmtY(a.unpaid):'なし','',a.unpaidN?'neg':'pos')
-      +kfBox('売上（税抜）',fmtY(a.sales),'')+'</div>'
+      +kfBox('うち消費税',fmtY(a.tax),'')+'</div>'
       +((p.manualSales!=null||p.manualContracts!=null)?'<div class="note" style="margin-top:8px">この月は手で入れた数字を優先しています（自動の数字：売上 '+fmtY(a.sales)+'・契約 '+a.contracts+'台）。自動に戻すには「手で直す」で欄を空にして保存します。</div>':'')
       +'</div>';
   }
   return html+'<div class="grid g4" style="margin-bottom:12px">'
-    +tile({label:'駐車場 売上',value:p.sales!=null?fmtM1(p.sales):'—',cls:'gold',sub:'税抜',d:pp&&pp.sales!=null&&p.sales!=null?delta(p.sales,pp.sales,'man',1):''})
+    +tile({label:'駐車場 売上',value:p.sales!=null?fmtM1(p.sales):'—',cls:'gold',sub:'税込',d:pp&&pp.sales!=null&&p.sales!=null?delta(p.sales,pp.sales,'man',1):''})
     +tile({label:'契約台数',value:p.contracts!=null?String(p.contracts):'—',small:p.contracts!=null?'台／'+p.total+'台':'',d:pp&&pp.contracts!=null&&p.contracts!=null?delta(p.contracts,pp.contracts,'dai',1):''})
     +tile({label:'稼働率',value:pct(p.occ,1),bar:(p.occ||0)/100,d:pp&&pp.occ!=null&&p.occ!=null?delta(p.occ,pp.occ,'pct',1):''})
     +tile({label:'空き',value:p.free!=null?String(p.free):'—',small:p.free!=null?'台':''})

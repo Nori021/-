@@ -365,6 +365,35 @@ input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
   .g5{grid-template-columns:1fr 1fr}
   .tile.hero{grid-column:1/-1}
 }
+/* 大型支出メモ（v41） */
+.gcash{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
+@media(max-width:1100px){.gcash{grid-template-columns:1fr}}
+.gbal{grid-template-columns:minmax(0,1fr) minmax(0,2.2fr)}
+@media(max-width:1100px){.gbal{grid-template-columns:1fr}}
+.exp-form{width:100%}
+.exp-form .xf{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.exp-form .xa-date{width:140px;flex:0 0 auto}
+.exp-form .xa-label{flex:1 1 150px;min-width:120px;width:auto}
+.exp-form .xa-amtw{display:flex;align-items:center;gap:4px;flex:0 0 auto;font-size:12px;color:var(--mut)}
+.exp-form .xa-amtw i{font-style:normal}
+.exp-form .xa-amt{width:88px}
+.exp-form .xf2{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin-top:6px;font-size:11.5px;color:var(--mut)}
+.exp-form .xf2 select{width:auto;padding:4px 8px;font-size:11.5px;color:var(--ink-2)}
+.exp-form .xa-msg{color:var(--red);font-size:12px;font-weight:700;margin-top:4px}
+.exp-form .xa-msg:empty{display:none}
+.exp-addbox{padding:12px 16px;border-bottom:1px solid var(--line-2);background:var(--soft)}
+.exp-ok{color:var(--green);font-size:12px;font-weight:700;margin-top:6px}
+.exp-row{flex-wrap:wrap;row-gap:4px}
+.exp-row .xm{width:34px;color:var(--mut);font-size:12px;flex:0 0 auto}
+.exp-row .k{flex:1 1 120px;flex-wrap:wrap}
+.exp-row .xd{font-size:11px}
+.exp-row .acts{display:flex;gap:2px;flex:0 0 auto;margin-left:auto;min-width:136px;justify-content:flex-end}
+.exp-row .acts .btn{padding:4px 8px;min-height:0}
+.exp-row .v{min-width:64px;text-align:right}
+.exp-row.editing{background:var(--soft);padding:10px;border-radius:10px}
+.toast.err{background:var(--red);white-space:normal;border-radius:14px;max-width:min(560px,calc(100vw - 24px))}
+.toast.err .btn.ghost{color:#fff}
+@media(max-width:900px){.exp-form .xf2 select{font-size:16px}}
 </style>
 </head>
 <body>
@@ -374,7 +403,7 @@ input[type=number]{text-align:right;font-variant-numeric:tabular-nums}
 <aside class="drawer" id="drawer"></aside>
 <div id="tour"></div>
 <script>
-var APP_VERSION='v39';
+var APP_VERSION='v41';
 // ===== 以下は v24 から引き継いだ計算・取込ロジック（画面は含まない） =====
 var FM=['5月','6月','7月','8月','9月','10月','11月','12月','1月','2月','3月','4月'];
 // ── 年度（5月始まり） ────────────────────────────────────────
@@ -522,6 +551,26 @@ function stayOf(k,m){
   out.mf=mfS;out.src=(mfS>0&&!manualSales)?'mf':'ledger';out.shown=out.src==='mf'?mfS:out.sales;
   if(mfS>0)out.any=true;
   return out;
+}
+// 事業ごとの、マネーフォワードの数字（v40）。その月の部門別に売上か出費があれば返す。無ければ null
+// 出費の内訳は、足して販管費の合計と1円まで合うときだけ返す（合わないときは内訳を出さない）
+function mfDeptOf(key,m){
+  var bd=(((typeof S!=='undefined'&&S.finNotes)||{})[m]||{}).bizDept,d=bd&&bd[key];if(!d)return null;
+  var sales=+d['売上高']||0,cost=+d['販売費及び一般管理費合計']||0;if(!sales&&!cost)return null;
+  var skip={'売上高合計':1,'売上高':1,'売上原価合計':1,'売上原価':1,'仕入高':1,'売上総利益':1,'販売費及び一般管理費合計':1,'営業利益':1,'営業外収益合計':1,'営業外費用合計':1,'経常利益':1,'特別利益合計':1,'特別損失合計':1,'税引前当期純利益':1,'当期純利益':1,'雑収入':1,'受取利息':1,'支払利息':1,'前期損益修正益':1,'前期損益修正損':1,'債務免除益':1};
+  var items=Object.keys(d).filter(function(n){return !skip[n]&&(+d[n]||0)!==0;}).map(function(n){return[n,+d[n]];}).sort(function(a,b){return b[1]-a[1];});
+  var sum=items.reduce(function(s,x){return s+x[1];},0);
+  return{sales:sales,cost:cost,profit:(d['営業利益']!=null?+d['営業利益']:sales-cost),items:Math.round(sum)===Math.round(cost)?items:null};
+}
+// 駐車場：この月より後に始まる、いちばん早い契約（開業前の月に「いつから・何台」を出すため）。無ければ null
+function parkNextStart(m){
+  var P=(typeof S!=='undefined')?S.parking:null;if(!P||!P.contracts||!m)return null;
+  var mo=parseInt(m,10),y=mo>=5?S.fy:S.fy+1,last=new Date(y,mo,0),first=null;
+  P.contracts.forEach(function(c){var st=parseYmd(c.start);if(st&&st>last&&(!first||st<first))first=st;});
+  if(!first)return null;
+  var n=P.contracts.filter(function(c){var st=parseYmd(c.start);return st&&st.getFullYear()===first.getFullYear()&&st.getMonth()===first.getMonth();}).length;
+  var m2=(first.getMonth()+1)+'月',fy2=(first.getMonth()+1)>=5?first.getFullYear():first.getFullYear()-1,a2=fy2===S.fy?parkAuto(m2):null;
+  return{date:first,label:first.getFullYear()+'年'+(first.getMonth()+1)+'月'+first.getDate()+'日',n:n,billed:a2?a2.billed:null};
 }
 // 事業別の売上（v39）。マネーフォワードの部門別（仕訳を部門ごとに足したもの）がある月はそれを正にし、無い月だけ現場の数字を使う
 function bizSalesOf(m){
@@ -967,10 +1016,7 @@ async function handleBizCsv(file){
   if(!parsed){S.bizMsg='⚠️ 部門別集計表として読み取れませんでした（「スポーツクラブ」を含む列が必要です）';render();return;}
   var hasPL=['gym','stay','laundry','parking','common','total'].some(function(k){var d=parsed[k]||{};return (d['売上高']||0)||(d['営業利益']||0)||(d['販売費及び一般管理費合計']||0);});
   if(!hasPL){S.bizMsg='⚠️ これは貸借対照表のようです。出費を見るには「損益計算書（部門別集計表）」を選んでアップロードしてください';render();return;}
-  var note=Object.assign({},S.finNotes[month]||{});
-  note.bizDept=parsed;
-  S.finNotes=Object.assign({},S.finNotes);S.finNotes[month]=note;
-  if(S.gasConnected){try{gasPost({action:'save_finance_notes',data:allFinNotes()});}catch(e){}}
+  notePatch(S.fy,month,'set',{fields:{bizDept:parsed}});
   S.bizMsg='✅ '+month+' の部門別データを取り込みました';
   S.trendTab='biz';
   render();
@@ -1155,7 +1201,7 @@ function buildReportPrompt(m,a){
   if(bs['資産の部合計'])bsLine='資産合計 '+fmtY(bs['資産の部合計'])+'／負債合計 '+fmtY(bs['負債の部合計'])+'／純資産 '+fmtY(bs['純資産の部合計'])+(bs['純資産の部合計']<0?'（債務超過）':'')+'／現金預金 '+fmtY(bs['現金及び預金合計'])+'（'+esc(S.bsName||'')+'・期末時点）';
   // 先月の報告書の「来月のアクションプラン」
   var prevPlan='';
-  if(pm&&S.reports[pm]&&S.reports[pm].text){var t=S.reports[pm].text;var mm=/#+\s*#*\s*⑦[\s\S]*?(?=\n#+\s*#*\s*⑧|$)/.exec(t);if(mm)prevPlan=mm[0].replace(/^#+\s*#*\s*⑦[^\n]*\n/,'').trim().slice(0,1800);}
+  if(pm&&S.reports[pm]&&S.reports[pm].text){var t=S.reports[pm].text;var mm=/#+\s*#*\s*⑦[\s\S]*?(?=\n#+\s*#*\s*⑧|$)/.exec(t)||/(^|\n)#+[^\n]*(来月やること|アクションプラン)[^\n]*\n[\s\S]*?(?=\n#\s|$)/.exec(t);if(mm)prevPlan=mm[0].replace(/^\n?#+[^\n]*\n/,'').trim().slice(0,1800);}
   // 月のシリーズ（短く）
   var series=active.map(function(d){return d.month+': 売上'+fmtM(d.rev)+'／販管費'+fmtM(d.sg)+'／純利益'+fmtM(d.net);}).join('、');
 
@@ -1229,6 +1275,96 @@ function buildReportPrompt(m,a){
   ].filter(function(x){return x!==''&&x!=null;}).join(nl);
   return{system:system,prompt:prompt};
 }
+
+// ── 財務メモの保存：その月の、その項目だけ（v41）──────────────────────
+// 以前は全部の月をまとめて上書きしていた。古いまま開いていた画面から保存すると、あとから入れた分が消えた。
+// サーバー（GAS の patchNoteCore_）と同じ計算を、先に画面でも行う（待たせないため）。
+function expItemC(e){e=e||{};var n=(e.amount===''||e.amount==null)?NaN:Number(e.amount);
+  return{type:e.type==='actual'?'actual':'plan',label:String(e.label==null?'':e.label).trim().slice(0,80),amount:isNaN(n)?null:n,date:/^\d{4}-\d{2}-\d{2}$/.test(String(e.date||''))?String(e.date):''};}
+function expSameC(a,b){a=a||{};b=b||{};function num(v){return(v===''||v==null||isNaN(Number(v)))?null:Number(v);}
+  return(a.type==='actual'?'actual':'plan')===(b.type==='actual'?'actual':'plan')&&String(a.label||'').trim()===String(b.label||'').trim()&&num(a.amount)===num(b.amount)&&String(a.date||'')===String(b.date||'');}
+var NOTE_FIELDS=['balance','bal_temp','pl_temp','memo','bizDept'];
+function patchNoteLocal(cur,op,d){
+  var note=Object.assign({},cur||{}),list=(note.expenses||[]).slice();d=d||{};
+  if(op==='set'){var f=d.fields||{},ks=Object.keys(f);if(!ks.length)return{error:'入れる項目がありません'};
+    for(var i=0;i<ks.length;i++){if(NOTE_FIELDS.indexOf(ks[i])<0)return{error:'入れられない項目です: '+ks[i]};note[ks[i]]=f[ks[i]];}return{note:note};}
+  if(op==='exp_add'){var it=expItemC(d.item);if(!it.label)return{error:'支出名が空です'};list.push(it);note.expenses=list;return{note:note};}
+  if(op==='exp_set'||op==='exp_del'){var ix=-1;for(var j=0;j<list.length;j++){if(expSameC(list[j],d.old)){ix=j;break;}}
+    if(ix<0)return{error:'その支出は、ほかの画面で直されたか消されています。画面を読み込み直してください'};
+    if(op==='exp_del')list.splice(ix,1);else{var it2=expItemC(d.item);if(!it2.label)return{error:'支出名が空です'};list[ix]=it2;}
+    note.expenses=list;return{note:note};}
+  return{error:'不明な操作: '+op};
+}
+function getNoteLocal(fy,m){return((fy===S.fy?S.finNotes:ensureYear(fy).finNotes)||{})[m]||{};}
+function setNoteLocal(fy,m,note){if(fy===S.fy){S.finNotes=Object.assign({},S.finNotes);S.finNotes[m]=note;}else{var b=ensureYear(fy);b.finNotes=Object.assign({},b.finNotes);b.finNotes[m]=note;}}
+// 画面を先に直してから送る。送れなかったら、はっきり知らせてサーバーの中身に読み直す（黙って失敗しない）
+// ops=[{fy,m,op,d},…]。全部を先に手元で試し、1つでも通らなければ何も変えない。
+function notePatchMany(ops){
+  var tmp={},i,o,k,r;
+  for(i=0;i<ops.length;i++){o=ops[i];k=o.fy+'|'+o.m;r=patchNoteLocal(k in tmp?tmp[k].note:getNoteLocal(o.fy,o.m),o.op,o.d);
+    if(r.error){S.saveErr=r.error;S.expMsg='';return Promise.resolve(false);}tmp[k]={fy:o.fy,m:o.m,note:r.note};}
+  Object.keys(tmp).forEach(function(kk){setNoteLocal(tmp[kk].fy,tmp[kk].m,tmp[kk].note);});
+  S.saveErr='';
+  if(!S.gasUrl||!S.auth||!S.gasConnected)return Promise.resolve(true);
+  return(async function(){
+    var err='';
+    try{
+      for(var n=0;n<ops.length;n++){var q=ops[n];
+        var res=await fetch(S.gasUrl,{method:'POST',body:JSON.stringify(withAuth({action:'patch_finance_note',key:gkey(q.fy,q.m),op:q.op,data:q.d}))}),j=await res.json();
+        if(j&&j.error==='auth'){authFailed();return false;}
+        if(!(j&&j.ok)){err=(j&&j.error)||'サーバーから返事がありません';break;}
+        if(n===ops.length-1||!ops.slice(n+1).some(function(z){return z.fy===q.fy&&z.m===q.m;})){
+          if(JSON.stringify(j.note)!==JSON.stringify(getNoteLocal(q.fy,q.m))){setNoteLocal(q.fy,q.m,j.note);S.noteDirty=true;}}
+      }
+    }catch(e){err='通信できませんでした';}
+    if(!err){if(S.noteDirty){S.noteDirty=false;if(typeof rerenderKeep==='function')rerenderKeep();}return true;}
+    S.expMsg='';S.saveErr='保存できませんでした（'+err+'）。サーバーの中身に読み直しました。もう一度お試しください。';
+    await loadGas();
+    return false;
+  })();
+}
+function notePatch(fy,m,op,d){return notePatchMany([{fy:fy,m:m,op:op,d:d}]);}
+// 日付 → 年度と月（5月始まり）。大型支出は「日付の月」に入れる（月の選び間違いをなくす）
+function ymOfDate(s){var mm=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||'');if(!mm)return null;var y=+mm[1],mo=+mm[2];if(mo<1||mo>12)return null;return{fy:mo>=5?y:y-1,m:mo+'月'};}
+function todayStr(){var d=new Date();function z(n){return(n<10?'0':'')+n;}return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate());}
+// 金額は万円。550000 のように円で打たれたら万円に直す（10万円未満を円で打つことは無い＝大型支出は30万円から）
+function expAmountMan(v){var n=parseFloat(String(v==null?'':v).replace(/[,，\s]/g,'').replace(/[０-９．]/g,function(c){return c==='．'?'.':String.fromCharCode(c.charCodeAt(0)-65248);}));
+  if(isNaN(n)||n<=0)return null;if(n>=100000)n=n/10000;return Math.round(n*10)/10;}
+// 入力欄の中身 → 入れ先（年度・月）と1件ぶん。エラーは文で返す
+function expFromForm(f,defM,today){
+  var label=String(f.label||'').trim(),amt=expAmountMan(f.amount),date=/^\d{4}-\d{2}-\d{2}$/.test(f.date||'')?f.date:'';
+  if(!label)return{error:'支出名を入れてください'};
+  if(amt==null)return{error:'金額を入れてください（万円）'};
+  var t=date?ymOfDate(date):{fy:S.fy,m:f.month||defM};
+  if(!t||FM.indexOf(t.m)<0)return{error:'日付か月を入れてください'};
+  if(t.fy<BASE_FY)return{error:'日付が古すぎます'};
+  var type=f.type==='plan'||f.type==='actual'?f.type:((date&&date<=today)?'actual':'plan');
+  return{fy:t.fy,m:t.m,item:{type:type,label:label,amount:amt,date:date}};
+}
+function expWhere(fy,m){return(fy!==S.fy?fy+'年度の':'')+m;}
+function expAddOne(f,defM){
+  var x=expFromForm(f,defM,todayStr());if(x.error){S.saveErr=x.error;return Promise.resolve(false);}
+  var pr=notePatch(x.fy,x.m,'exp_add',{item:x.item});
+  if(!S.saveErr)S.expMsg='「'+x.item.label+'」'+x.item.amount+'万円を、'+expWhere(x.fy,x.m)+'の'+(x.item.type==='plan'?'予定':'実績')+'に入れました';
+  return pr;
+}
+// 1件を入れ替える。月が変わるなら、先の月に足してから元の月を消す（途中で切れても、消えるより二重のほうが安全）
+function expReplace(m,old,t,item,msg){
+  var pr=(t.fy===S.fy&&t.m===m)?notePatch(S.fy,m,'exp_set',{old:old,item:item})
+    :notePatchMany([{fy:t.fy,m:t.m,op:'exp_add',d:{item:item}},{fy:S.fy,m:m,op:'exp_del',d:{old:old}}]);
+  if(!S.saveErr)S.expMsg=msg+((t.fy!==S.fy||t.m!==m)?'（'+expWhere(t.fy,t.m)+'へ移しました）':'');
+  return pr;
+}
+function expChange(m,old,f){
+  var x=expFromForm(f,m,todayStr());if(x.error){S.saveErr=x.error;return Promise.resolve(false);}
+  return expReplace(m,old,{fy:x.fy,m:x.m},x.item,'「'+x.item.label+'」を直しました');
+}
+// 払った：予定 → 実績。日付が未定だったものは今日の日付にして、今日の月へ
+function expPaid(m,old){
+  var d=old.date||todayStr(),t=old.date?{fy:S.fy,m:m}:ymOfDate(d);
+  return expReplace(m,old,t,{type:'actual',label:old.label,amount:old.amount,date:d},'「'+old.label+'」を実績（払った）にしました');
+}
+function expRemove(m,old){var pr=notePatch(S.fy,m,'exp_del',{old:old});if(!S.saveErr)S.expMsg='「'+old.label+'」を消しました';return pr;}
 
 async function gasPost(body){
   if(!S.gasUrl||!S.auth)return;
@@ -1396,6 +1532,34 @@ function pct(v,d){if(v==null||isNaN(v))return'—';var p=Math.pow(10,d||0);retur
 function monthNo(m){return m.replace('月','');}
 function isCurMonth(m){var d=new Date();return S.fy===curFY()&&m===((d.getMonth()+1)+'月');}
 function fmtDate(s){if(!s)return'';var m=/(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);return m?(+m[2])+'/'+(+m[3]):s;}
+// ── 大型支出メモの部品（v41）：どの画面でも同じ1行で入れる。月は日付から決まる ──
+function rerenderKeep(){var y=window.scrollY;S.jump=null;render();window.scrollTo(0,y);}
+function expSorted(m){return(((S.finNotes[m]||{}).expenses)||[]).map(function(e,i){return{e:e,i:i};}).filter(function(x){return x.e&&x.e.label;})
+  .sort(function(a,b){var da=a.e.date||'9999',db=b.e.date||'9999';return da<db?-1:da>db?1:a.i-b.i;});}
+function expDefMonth(){var nm=(new Date().getMonth()+1)+'月';return(S.fy===curFY()&&FM.indexOf(nm)>=0)?nm:FM[0];}
+function expFormHtml(defM,e,m,i){
+  var ed=!!e;
+  return'<div class="exp-form" data-defm="'+esc(defM)+'"'+(ed?' data-m="'+esc(m)+'" data-i="'+i+'"':'')+'>'
+    +'<div class="xf"><input type="date" class="xa-date" value="'+esc(ed?(e.date||''):'')+'" title="払う日・払った日（未定なら空のまま）"/>'
+    +'<input type="text" class="xa-label" value="'+esc(ed?e.label:'')+'" placeholder="支出名（相手と内容）"/>'
+    +'<span class="xa-amtw"><input type="number" inputmode="decimal" step="any" class="xa-amt" value="'+(ed&&e.amount!=null?e.amount:'')+'" placeholder="金額"/><i>万円</i></span>'
+    +(ed?'<button class="btn sm pri" data-act="exp-save1">保存</button><button class="btn sm ghost" data-act="exp-cancel">やめる</button>':'<button class="btn sm pri" data-act="exp-add1">追加</button>')+'</div>'
+    +'<div class="xf2"><select class="xa-type" title="予定か実績か">'+(ed?'':'<option value="auto">予定か実績かは日付で自動</option>')
+    +'<option value="plan"'+(ed&&e.type==='plan'?' selected':'')+'>予定（これから払う）</option><option value="actual"'+(ed&&e.type!=='plan'?' selected':'')+'>実績（払った）</option></select>'
+    +'<span>日付が未定なら</span><select class="xa-month" title="日付を入れたら、その月に自動で入ります">'+FM.map(function(mm){return'<option'+(mm===defM?' selected':'')+'>'+mm+'</option>';}).join('')+'</select><span>に入れる</span></div>'
+    +'<div class="xa-msg"></div></div>';
+}
+function expRowHtml(m,x,showMonth){
+  var e=x.e,plan=e.type==='plan';
+  if(S.expEdit&&S.expEdit.m===m&&S.expEdit.i===x.i)return'<div class="row exp-row editing">'+expFormHtml(m,e,m,x.i)+'</div>';
+  var da=' data-m="'+esc(m)+'" data-i="'+x.i+'"';
+  return'<div class="row exp-row">'+(showMonth?'<span class="xm">'+esc(m)+'</span>':'')+tag(plan?'予定':'実績',plan?'plan':'actual')
+    +'<span class="k"><span class="xl">'+esc(e.label)+'</span><span class="mut xd">'+(e.date?esc(fmtDate(e.date)):'日付未定')+'</span></span>'
+    +'<span class="v">'+(e.amount?fmtM(e.amount*10000):'—')+'</span>'
+    +'<span class="acts">'+(plan?'<button class="btn sm" data-act="exp-paid"'+da+' title="払ったら押す（実績に変わります）">払った</button>':'')
+    +'<button class="btn sm ghost" data-act="exp-edit"'+da+'>直す</button><button class="btn sm ghost danger" data-act="exp-del"'+da+' title="消す">✕</button></span></div>';
+}
+function expMsgHtml(){return S.expMsg?'<div class="exp-ok">✓ '+esc(S.expMsg)+'</div>':'';}
 
 // ───────── SVGチャート ─────────
 // 縦棒（複数系列＝月ごとにグループ）。値ラベルは「最後の月だけ」。下段に純利益などの短いラベル行。
@@ -1627,17 +1791,14 @@ function buildTrend(){
   var allExp=[];FM.forEach(function(m){var n=S.finNotes[m]||{};(n.expenses||[]).filter(function(e){return e.label;}).forEach(function(e){allExp.push(Object.assign({month:m},e));});});
   var planSum=allExp.filter(function(e){return e.type==='plan';}).reduce(function(s,e){return s+(+e.amount||0);},0);
   var actSum=allExp.filter(function(e){return e.type!=='plan';}).reduce(function(s,e){return s+(+e.amount||0);},0);
-  var expRows=allExp.length?allExp.map(function(e){
-      return'<div class="row"><span style="width:38px;color:var(--mut);font-size:12px">'+esc(e.month)+'</span>'+tag(e.type==='plan'?'予定':'実績',e.type==='plan'?'plan':'actual')
-        +'<span class="k">'+esc(e.label)+(e.date?'<span class="mut" style="font-size:11px;margin-left:6px">'+esc(fmtDate(e.date))+'</span>':'')+'</span>'
-        +'<span class="v">'+(e.amount?fmtM(e.amount*10000):'—')+'</span></div>';}).join('')
+  var expRows=allExp.length?FM.map(function(m){return expSorted(m).map(function(x){return expRowHtml(m,x,true);}).join('');}).join('')
     :'<div class="empty">大型支出の記録はありません</div>';
   var cashHtml='<section class="sec" id="cash">'
     +secH('cash','資金繰り','月末残高と、大きな支出の予定')
-    +'<div class="grid g21">'
+    +'<div class="grid gcash">'
     +'<div class="card"><div class="ch">月末残高の推移<span class="r">単位：万円</span></div>'+balChart
     +(remainM!=null?'<div class="note" style="margin-top:6px">直近残高 '+fmtM(lastBal)+' ÷ 月平均販管費 '+fmtM(avgSg)+' ＝ 約'+remainM+'か月分'+(remainM<3?'（要注意）':'')+'</div>':'')+'</div>'
-    +'<div class="card flush"><div class="ch">大型支出<span class="r">予定 '+fmtM(planSum*10000)+'／実績 '+fmtM(actSum*10000)+'</span></div><div class="rows" style="padding:4px 16px">'+expRows+'</div></div>'
+    +'<div class="card flush"><div class="ch">大型支出<span class="r">予定 '+fmtM(planSum*10000)+'／実績 '+fmtM(actSum*10000)+'</span></div><div class="exp-addbox">'+expFormHtml(expDefMonth())+expMsgHtml()+'</div><div class="rows" style="padding:4px 16px">'+expRows+'</div></div>'
     +'</div></section>';
 
   // ── 事業別 ──
@@ -1892,7 +2053,7 @@ function buildMonth(){
       +tile({label:'営業利益',value:fmtM(md.op),cls:signCls(md.op),d:dd('op',1)})+tile({label:'経常利益',value:fmtM(md.eco),cls:signCls(md.eco),d:dd('eco',1)})+tile({label:'純利益',value:fmtM(md.net),cls:signCls(md.net),d:dd('net',1)})+'</div>':'';
   var k=S.kpiData[m]||{};
   if(S.sec==='biz')S.sec='laundry';
-  var tabs=[['finance','財務',true],['kpi','スポーツクラブ',!!k.members_end||!!k.aqxia_sales],['laundry','コインランドリー',!!k.laundry_sales],['stay','宿泊',stayOf(k,m).any],['parking','駐車場',parkOf(k,m).any],['report','経営報告書',!!rep.text]];
+  var tabs=[['finance','財務',true],['kpi','スポーツクラブ',!!k.members_end||!!k.aqxia_sales],['laundry','コインランドリー',!!k.laundry_sales],['stay','宿泊',stayOf(k,m).any],['parking','駐車場',parkOf(k,m).any||!!mfDeptOf('parking',m)],['report','経営報告書',!!rep.text]];
   if(['finance','kpi','laundry','stay','parking','report'].indexOf(S.sec)<0)S.sec='finance';
   var seg='<div class="seg">'+tabs.map(function(t){return'<button class="'+cls(S.sec===t[0]&&'on')+'" data-act="sec" data-v="'+t[0]+'">'+esc(t[1])+'<i class="'+(t[2]?'has':'')+'"></i></button>';}).join('')+'</div>';
   var body=S.sec==='finance'?buildFinance(m,md,has):S.sec==='kpi'?buildKpi(m):S.sec==='laundry'?buildLaundry(m):S.sec==='stay'?buildStay(m):S.sec==='parking'?buildParking(m):buildReport(m,rep);
@@ -1976,23 +2137,15 @@ function buildFinance(m,md,has){
       +'<div class="rows">'+rows+'</div></div>';
   }
   // 月末残高・大型支出
-  var exps=note.expenses&&note.expenses.length?note.expenses:[{label:'',amount:'',date:'',type:'plan'}];
-  var saved=(note.expenses||[]).filter(function(e){return e.label;});
-  var expList=saved.length?saved.map(function(e){return'<div class="row">'+tag(e.type==='plan'?'予定':'実績',e.type==='plan'?'plan':'actual')+'<span class="k">'+esc(e.label)+(e.date?'<span class="mut" style="font-size:11px;margin-left:6px">'+esc(fmtDate(e.date))+'</span>':'')+'</span><span class="v">'+(e.amount?fmtM(e.amount*10000):'—')+'</span></div>';}).join('')
-    :'<div class="empty" style="padding:14px">大型支出の記録はありません</div>';
-  var expForm=exps.map(function(e,i){return'<div style="display:grid;grid-template-columns:auto 1fr 130px 90px auto;gap:6px;align-items:center;margin-bottom:6px" class="exp-row">'
-    +'<select class="exp-type" data-ei="'+i+'" style="width:auto;padding:6px 8px;font-size:12px"><option value="plan"'+(e.type==='plan'?' selected':'')+'>予定</option><option value="actual"'+(e.type==='actual'?' selected':'')+'>実績</option></select>'
-    +'<input class="exp-label" data-ei="'+i+'" value="'+esc(e.label||'')+'" placeholder="支出名" style="padding:6px 9px;font-size:12.5px"/>'
-    +'<input class="exp-date" data-ei="'+i+'" type="date" value="'+esc(e.date||'')+'" style="padding:6px 8px;font-size:12px"/>'
-    +'<input class="exp-amount" data-ei="'+i+'" type="number" value="'+(e.amount||'')+'" placeholder="万円" style="padding:6px 8px;font-size:12.5px"/>'
-    +'<button class="btn sm ghost danger btn-del-expense" data-ei="'+i+'" title="削除">✕</button></div>';}).join('');
-  html+='<div class="grid g12" style="margin-top:12px">'
+  var savedX=expSorted(m);
+  var expList=savedX.length?savedX.map(function(x){return expRowHtml(m,x,false);}).join('')
+    :'<div class="empty" style="padding:14px">'+esc(m)+'の大型支出はまだありません</div>';
+  html+='<div class="grid gbal" style="margin-top:12px">'
     +'<div class="card"><div class="ch">月末残高</div><div class="note" style="margin-bottom:8px">月末時点の現金・預金の合計（円）</div>'
     +'<div style="display:flex;gap:8px;align-items:center"><input id="bal-input" type="number" value="'+(note.balance!=null?note.balance:'')+'" placeholder="例：12868668"/><button class="btn pri" data-act="bal-save">保存</button></div>'
     +(note.balance!=null?'<div style="font-size:22px;font-weight:800;margin-top:10px" class="'+signCls(note.balance)+'">'+fmtM(note.balance)+'</div>':'')
     +(note.memo?'<div class="note" style="margin-top:10px;white-space:pre-wrap;border-top:1px solid var(--line-2);padding-top:8px">メモ：'+esc(note.memo)+'</div>':'')+'</div>'
-    +'<div class="card"><div class="ch">大型支出メモ<span class="r">年度全体の「資金繰り」に集まります</span></div><div class="rows" style="margin-bottom:8px">'+expList+'</div>'
-    +'<details class="dd"><summary>支出を追加・編集</summary><div style="margin-top:8px">'+expForm+'<div style="display:flex;gap:8px;margin-top:4px"><button class="btn sm" data-act="exp-add">＋ 行を追加</button><button class="btn sm pri" data-act="exp-save">保存</button></div></div></details></div>'
+    +'<div class="card"><div class="ch">大型支出メモ<span class="r">日付の月に自動で入ります</span></div>'+expFormHtml(m)+expMsgHtml()+'<div class="rows" style="margin-top:10px">'+expList+'</div></div>'
     +'</div>';
   return html;
 }
@@ -2069,12 +2222,21 @@ function buildStay(m){
   return html+tiles+'<div class="grid g2">'+cards+'</div>'+extra
     +'<div class="note" style="margin-top:10px">稼働率＝売れた泊数 ÷（部屋数×'+daysIn(m)+'日）。月の途中で開業した月は低く出ます。'+(k.stay_note?'<br>メモ：'+esc(k.stay_note):'')+'</div>';
 }
+// v40：事業のタブに出す「マネーフォワードの数字」の箱（売上・出費・営業利益と、出費の内訳）
+function mfDeptCard(key,deptName,m){
+  var d=mfDeptOf(key,m);if(!d)return'';
+  return'<div class="card" style="margin-bottom:12px"><div class="ch">マネーフォワードの数字<span class="r">'+esc(deptName)+'・税込</span></div><div class="grid g3">'
+    +kfBox('売上',fmtY(d.sales),'')+kfBox('出費（販管費）',fmtY(d.cost),'')+kfBox('営業利益',fmtY(d.profit),'',d.profit<0?'neg':'pos')+'</div>'
+    +(d.items&&d.items.length?'<div class="note" style="margin-top:8px">出費の内訳：'+d.items.map(function(x){return esc(x[0])+' '+fmtY(x[1]);}).join('／')+'</div>':'')
+    +'</div>';
+}
 function buildParking(m){
   var k=S.kpiData[m]||{},edit=(S.kpiEditMode===m),p=parkOf(k,m),pm=prevM(m),pp=pm?parkOf(S.kpiData[pm],pm):null;if(pp&&!pp.any)pp=null;
   var a=p.auto;
   var right=edit?'<button class="btn sm" data-act="kpi-cancel">キャンセル</button><button class="btn sm pri" data-act="kpi-save">保存</button>'
     :'<button class="btn sm'+(a?' ghost':'')+'" data-act="kpi-edit">'+(a?'手で直す':p.any?'数字を直す':'数字を入れる')+'</button>';
-  var html=secH('parking','駐車場（月極・平良下里）',p.any?m+'の実績'+(a?'・駐車場システムから自動':''):'未入力',right)
+  var mfCard=mfDeptCard('parking','駐車場部門',m),pre=(!p.any&&!!mfCard);
+  var html=secH('parking','駐車場（月極・平良下里）',p.any?m+'の実績'+(a?'・駐車場システムから自動':''):(pre?m+'・貸し出しが始まる前の月':'未入力'),right)
     +(S.parkingError?'<div class="msg ng" style="margin:0 0 10px">駐車場システムの台帳を読めませんでした（'+esc(S.parkingError)+'）。手で入れた数字だけを出しています。</div>':'');
   if(edit){
     function inp(key,label,ph,val){return'<div class="kf"><div class="l">'+esc(label)+'</div><input class="kpi-field" data-key="'+key+'" type="text" inputmode="numeric" value="'+esc(val!=null?val:'')+'" placeholder="'+esc(ph)+'"/></div>';}
@@ -2083,6 +2245,9 @@ function buildParking(m){
       +'<div class="note" style="margin-top:8px">'+(a?'<b>空欄のままなら、駐車場システムの数字をそのまま使います。</b>ここに数字を入れた月だけ、手入力を優先します。':'稼働率（契約台数÷貸せる台数）と空きの台数は自動で計算します。')+'貸せる台数は、区画が増えたり減ったりした月だけ直してください。</div></div>'
       +'<div class="card"><div class="ch">メモ</div><textarea class="kpi-field" data-key="parking_note" rows="3" placeholder="この月の出来事や気づき（報告書にも渡ります）">'+esc(k.parking_note||'')+'</textarea></div></div>';
   }
+  if(pre){var nx=parkNextStart(m);
+    return html+'<div class="note" style="margin:0 0 12px;padding:10px 12px;background:#FBF6E6;border-radius:8px;line-height:1.7">'+esc(m)+'は、まだ貸し出しが始まっていないので売上はありません。'+(nx?'<b>最初のご契約は '+esc(nx.label)+' から・'+nx.n+'台'+(nx.billed!=null?'（月 '+fmtY(nx.billed)+'・税込）':'')+'です。</b>':'')+'下は、この月にマネーフォワードへ駐車場部門として入っている数字です。</div>'
+      +mfCard;}
   if(!p.any)return html+'<div class="card"><div class="empty"><b>'+esc(m)+'の駐車場の数字がまだありません</b>'+(S.parking?'駐車場システムに、この月の契約が入っていません。契約を入れると自動で出ます。':'「売上」と「契約台数」を入れると、稼働率と空きの台数を計算して出します。')+'<div style="margin-top:14px"><button class="btn'+(S.parking?'':' pri')+'" data-act="kpi-edit">手で入れる</button></div></div></div>';
   var src='';
   if(a){
@@ -2098,7 +2263,7 @@ function buildParking(m){
     +tile({label:'契約台数',value:p.contracts!=null?String(p.contracts):'—',small:p.contracts!=null?'台／'+p.total+'台':'',d:pp&&pp.contracts!=null&&p.contracts!=null?delta(p.contracts,pp.contracts,'dai',1):''})
     +tile({label:'稼働率',value:pct(p.occ,1),bar:(p.occ||0)/100,d:pp&&pp.occ!=null&&p.occ!=null?delta(p.occ,pp.occ,'pct',1):''})
     +tile({label:'空き',value:p.free!=null?String(p.free):'—',small:p.free!=null?'台':''})
-    +'</div>'+src
+    +'</div>'+src+mfCard
     +'<div class="note">稼働率＝契約台数 ÷ 貸せる台数（'+p.total+'台）。月の途中からの契約は、台帳の「日割り／1か月分」のとおりに計算しています。'+(k.parking_note?'<br>メモ：'+esc(k.parking_note):'')+'</div>';
 }
 function buildLaundry(m){
@@ -2310,6 +2475,9 @@ function render(){
   var dr=document.getElementById('drawer');dr.innerHTML=buildDrawer();dr.classList.toggle('on',!!S.drawer);document.getElementById('shade').classList.toggle('on',!!S.drawer);
   bindEvents();
   if(S.jump){var el=document.getElementById(S.jump);S.jump=null;if(el)setTimeout(function(){el.scrollIntoView({behavior:'smooth',block:'start'});},30);}
+  // 保存できなかったときは、どこを見ていても分かるように下に出す（黙って失敗しない）
+  var st0=document.getElementById('save-toast');if(st0)st0.remove();
+  if(S.saveErr){var se=document.createElement('div');se.id='save-toast';se.className='toast err';se.innerHTML='<span>'+esc(S.saveErr)+'</span><button class="btn sm ghost" data-act="err-close">閉じる</button>';document.body.appendChild(se);}
   if(S.tour)setTimeout(tourPlace,60);else{var th=document.getElementById('tour');if(th&&th.innerHTML){th.innerHTML='';document.body.classList.remove('touring');}}
   // はじめて開いた人には、案内を1回だけすすめる
   if(!S.tour&&!S.dbLoading&&Object.keys(S.raw).length&&!document.getElementById('tour-toast')){var seen=false;try{seen=!!localStorage.getItem('kd_tour_seen');}catch(e){}
@@ -2353,13 +2521,23 @@ function bindEvents(){
       if(act==='pl-edit'){S.finEditPl=S.selMonth;S.jump='finance';render();return;}
       if(act==='pl-cancel'){S.finEditPl=null;S.jump='finance';render();return;}
       if(act==='pl-save'){savePlTemp();return;}
-      if(act==='pl-clear'){if(!confirm(S.selMonth+'の手入力（仮・確定）をすべて消して、CSVの値に戻します。よろしいですか？'))return;var nc=Object.assign({},S.finNotes[S.selMonth]||{});nc.pl_temp={};S.finNotes=Object.assign({},S.finNotes);S.finNotes[S.selMonth]=nc;gasPost({action:'save_finance_notes',data:allFinNotes()});S.jump='finance';render();return;}
-      if(act==='bal-save'){var inp2=document.getElementById('bal-input');var note=Object.assign({},S.finNotes[S.selMonth]||{});if(inp2){var v=inp2.value.trim();note.balance=v!==''?parseFloat(v):null;}
-        S.finNotes=Object.assign({},S.finNotes);S.finNotes[S.selMonth]=note;gasPost({action:'save_finance_notes',data:allFinNotes()});S.jump='finance';render();return;}
-      if(act==='exp-add'){var n2=Object.assign({},S.finNotes[S.selMonth]||{});n2.expenses=(n2.expenses||[]).concat([{label:'',amount:'',date:'',type:'plan'}]);S.finNotes=Object.assign({},S.finNotes);S.finNotes[S.selMonth]=n2;S.jump='finance';render();
-        setTimeout(function(){var d=document.querySelector('#finance details.dd');if(d)d.open=true;},40);return;}
-      if(act==='exp-save'){saveExpenses();return;}
-      if(b.classList.contains('btn-del-expense')){var idx=parseInt(b.dataset.ei);var n3=Object.assign({},S.finNotes[S.selMonth]||{});var ex=(n3.expenses||[]).slice();ex.splice(idx,1);n3.expenses=ex;S.finNotes=Object.assign({},S.finNotes);S.finNotes[S.selMonth]=n3;gasPost({action:'save_finance_notes',data:allFinNotes()});S.jump='finance';render();return;}
+      if(act==='pl-clear'){if(!confirm(S.selMonth+'の手入力（仮・確定）をすべて消して、CSVの値に戻します。よろしいですか？'))return;var nc=Object.assign({},S.finNotes[S.selMonth]||{});notePatch(S.fy,S.selMonth,'set',{fields:{pl_temp:{}}});S.jump='finance';render();return;}
+      if(act==='bal-save'){var inp2=document.getElementById('bal-input');var bv=null;if(inp2){var v=inp2.value.trim();bv=v!==''?parseFloat(v):null;}
+        notePatch(S.fy,S.selMonth,'set',{fields:{balance:bv}});S.jump='finance';render();return;}
+      // 大型支出メモ（v41）
+      if(act==='exp-add1'||act==='exp-save1'){var fm=b.closest('.exp-form');if(!fm)return;
+        var ff={date:fm.querySelector('.xa-date').value,label:fm.querySelector('.xa-label').value,amount:fm.querySelector('.xa-amt').value,type:fm.querySelector('.xa-type').value,month:fm.querySelector('.xa-month').value};
+        var chkX=expFromForm(ff,fm.dataset.defm,todayStr());
+        if(chkX.error){var mg=fm.querySelector('.xa-msg');if(mg)mg.textContent=chkX.error;return;}   // 打ったものを消さずに、その場で知らせる
+        if(act==='exp-add1'){expAddOne(ff,fm.dataset.defm);}
+        else{var oldE=((S.finNotes[fm.dataset.m]||{}).expenses||[])[+fm.dataset.i];if(!oldE)return;expChange(fm.dataset.m,oldE,ff);}
+        S.expEdit=null;rerenderKeep();return;}
+      if(act==='exp-edit'){S.expEdit={m:b.dataset.m,i:+b.dataset.i};S.expMsg='';rerenderKeep();return;}
+      if(act==='exp-cancel'){S.expEdit=null;rerenderKeep();return;}
+      if(act==='exp-paid'||act==='exp-del'){var oe=((S.finNotes[b.dataset.m]||{}).expenses||[])[+b.dataset.i];if(!oe)return;
+        if(act==='exp-del'){if(!confirm('「'+oe.label+'」を消します。よろしいですか？'))return;expRemove(b.dataset.m,oe);}else expPaid(b.dataset.m,oe);
+        S.expEdit=null;rerenderKeep();return;}
+      if(act==='err-close'){S.saveErr='';rerenderKeep();return;}
       // KPI
       if(act==='kpi-edit'){S.kpiEditMode=S.selMonth;S.jump=S.sec;render();return;}
       if(act==='kpi-cancel'){S.kpiEditMode=null;S.jump=S.sec;render();return;}
@@ -2389,6 +2567,8 @@ function bindEvents(){
     app.addEventListener('click',function(e){var t=e.target.closest('.term');if(!t){if(tip._tap){tip.classList.remove('on');tip._tap=false;}return;}
       e.stopPropagation();var r=t.getBoundingClientRect();tip.textContent=t.dataset.tip;tip.classList.add('on');tip._tap=true;
       var x=Math.min(r.left,window.innerWidth-tip.offsetWidth-8),y=r.bottom+6;if(y+tip.offsetHeight>window.innerHeight-8)y=r.top-tip.offsetHeight-6;tip.style.left=Math.max(8,x)+'px';tip.style.top=y+'px';},true);
+    // 大型支出の入力欄：Enter で追加・保存（日本語の変換を確定する Enter では動かさない）
+    document.addEventListener('keydown',function(e){if(e.key!=='Enter'||e.isComposing||e.keyCode===229)return;var t=e.target;if(!t||t.tagName!=='INPUT'||!t.closest)return;var fm=t.closest('.exp-form');if(!fm)return;e.preventDefault();var bb=fm.querySelector('[data-act="exp-add1"],[data-act="exp-save1"]');if(bb)bb.click();});
     document.addEventListener('keydown',function(e){if(e.key==='Enter'&&!S.auth&&e.target&&/lg-/.test(e.target.id||'')){doLogin();return;}if(e.key==='Escape'){if(S.tour){endTour();return;}if(S.drawer){S.drawer=false;render();}}if(S.tour&&(e.key==='ArrowRight'||e.key==='Enter'))tourGo(1);if(S.tour&&e.key==='ArrowLeft')tourGo(-1);});
   }
   // ファイル入力（描画のたびに作り直されるので毎回つなぐ）
@@ -2404,13 +2584,7 @@ function savePlTemp(){
   document.querySelectorAll('.pl-status-sel').forEach(function(s){selMap[s.dataset.key]=s.value;});
   document.querySelectorAll('.pl-temp-inp').forEach(function(inp){var key=inp.dataset.key,v=inp.value.trim();if(v===''){pt[key]=null;return;}var num=parseFloat(v);if(isNaN(num)){pt[key]=null;return;}
     var d=S.raw[key];var raw=(d&&d[S.selMonth]!=null&&d[S.selMonth]!=='')?(+d[S.selMonth])||0:0;if(num===raw){pt[key]=null;}else{pt[key]={v:num,confirmed:selMap[key]==='confirmed'};}});
-  note.pl_temp=pt;S.finNotes=Object.assign({},S.finNotes);S.finNotes[S.selMonth]=note;gasPost({action:'save_finance_notes',data:allFinNotes()});S.finEditPl=null;S.jump='finance';render();
-}
-function saveExpenses(){
-  var types=[].slice.call(document.querySelectorAll('.exp-type')),labels=[].slice.call(document.querySelectorAll('.exp-label')),amounts=[].slice.call(document.querySelectorAll('.exp-amount')),dates=[].slice.call(document.querySelectorAll('.exp-date'));
-  var note=Object.assign({},S.finNotes[S.selMonth]||{});
-  note.expenses=labels.map(function(_,i){return{type:types[i]?types[i].value:'plan',label:labels[i]?labels[i].value.trim():'',amount:amounts[i]&&amounts[i].value.trim()?parseFloat(amounts[i].value):null,date:dates[i]?dates[i].value:''};}).filter(function(e){return e.label;});
-  S.finNotes=Object.assign({},S.finNotes);S.finNotes[S.selMonth]=note;gasPost({action:'save_finance_notes',data:allFinNotes()});S.jump='finance';render();
+  notePatch(S.fy,S.selMonth,'set',{fields:{pl_temp:pt}});S.finEditPl=null;S.jump='finance';render();
 }
 function saveKpi(){
   var kpi=Object.assign({},S.kpiData[S.selMonth]||{});
